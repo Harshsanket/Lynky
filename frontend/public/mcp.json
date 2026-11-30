@@ -1,0 +1,98 @@
+{
+  "name": "lynky",
+  "documentation": "/mcp",
+  "endpoint": "/api/v1/mcp",
+  "endpointResolution": "Resolve the endpoint against the origin serving this reference.",
+  "transport": "streamable-http",
+  "method": "POST",
+  "requestHeaders": {
+    "Authorization": "Bearer <issued-api-key>",
+    "Content-Type": "application/json",
+    "Accept": "application/json, text/event-stream"
+  },
+  "bootstrap": {
+    "keyRequirement": {
+      "lookup": { "method": "GET", "path": "/api/v1/status", "lengthField": "apiKeyLength" },
+      "defaultLength": 45,
+      "minimumConfiguredLength": 16,
+      "maximumConfiguredLength": 512,
+      "characterPattern": "^[A-Za-z0-9_-]+$"
+    },
+    "keyVerification": {
+      "method": "GET",
+      "path": "/api/v1/api/stats/usage",
+      "authorization": "Bearer <issued-api-key>",
+      "requireStatus": 200,
+      "requireJsonSuccess": true,
+      "requireDataField": "currentUsage",
+      "createsLinks": false
+    },
+    "keyAccessPage": "/api#access",
+    "instructions": [
+      "Resolve every path against the origin of this manifest. Send the key only to this origin. Stop if a credential request redirects.",
+      "Ask whether the user has an issued Lynky API key. If the user has no key or declines, give them the key access page and stop. Leave the client configuration unchanged.",
+      "Read apiKeyLength from the public status response. Require an integer from 16 to 512. If the value is unavailable or invalid, stop. The default value is for reference only.",
+      "Tell the user the required length. Ask the user to enter the key in a secure input that hides it. If you have no secure input or secret store, stop. Keep the key out of the conversation, logs, and command history.",
+      "Trim outer whitespace. Require exactly apiKeyLength characters from the specified alphabet. If the format is wrong, stop before making an authenticated request.",
+      "Send one read-only usage request with the key as a bearer credential. Continue only if the response is HTTP 200 with success true and usage data. For an invalid key, disabled key, rate limit, or network error, report the reason and stop. Do not save the key or add the server.",
+      "Add the Lynky Streamable HTTP server through the client's MCP configuration interface. Keep the key in the client's secret store. If the client cannot configure this transport securely, stop.",
+      "Confirm the connection with initialize and tools/list. Do not shorten a link during setup. Report whether the server connected. If the connection check fails after configuration, remove only the new Lynky entry if the client permits it."
+    ]
+  },
+  "protocolVersions": ["2025-03-26", "2024-11-05"],
+  "connection": {
+    "stateless": true,
+    "batch": false,
+    "sequence": ["initialize", "notifications/initialized", "tools/list", "tools/call"],
+    "notifications": "Omit the JSON-RPC ID. Accepted notifications return HTTP 202 with an empty body."
+  },
+  "tools": {
+    "shorten_url": {
+      "description": "Clean an HTTP(S) URL and return its short URL.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "url": { "type": "string", "description": "HTTP(S) URL" } },
+        "required": ["url"],
+        "additionalProperties": false
+      },
+      "resultFields": ["shortUrl", "cleanedUrl", "expiresAt", "created"],
+      "quotaUnitsOnSuccess": 1
+    },
+    "get_api_usage": {
+      "description": "Read the current monthly quota and 12-month usage total for the bearer API key.",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "resultFields": ["month", "currentUsage", "monthlyLimit", "totalUsage12m"],
+      "quotaUnitsOnSuccess": 0
+    }
+  },
+  "resultPath": "result.structuredContent",
+  "toolErrorPath": "result.isError",
+  "errors": {
+    "http401": "Missing or invalid API key.",
+    "http403": "Disabled API key or rejected proxy access.",
+    "http429": "Request rate limit.",
+    "jsonRpcError": "Check error.code and error.message.",
+    "toolError": "Check result.content for the reason, including validation and monthly quota failures."
+  },
+  "examples": {
+    "initialize": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "initialize",
+      "params": {
+        "protocolVersion": "2025-03-26",
+        "capabilities": {},
+        "clientInfo": { "name": "example-agent", "version": "1.0.0" }
+      }
+    },
+    "shorten": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "method": "tools/call",
+      "params": {
+        "name": "shorten_url",
+        "arguments": { "url": "https://example.com/?utm_source=newsletter" }
+      }
+    }
+  }
+}

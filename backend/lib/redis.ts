@@ -16,6 +16,8 @@ export const getUpstashRedis = (): Redis | null => {
     url: env.UPSTASH_REDIS_REST_URL,
     token: env.UPSTASH_REDIS_REST_TOKEN,
     automaticDeserialization: false,
+    retry: false,
+    signal: () => AbortSignal.timeout(1_500),
   });
 
   return client;

@@ -47,8 +47,8 @@ const PARAMS = [
 export default function ParamLedger() {
   return (
     <div
-      className="border"
-      style={{ borderColor: "var(--color-border)", backgroundColor: "var(--color-bg-alt)" }}
+      className="border bg-white"
+      style={{ borderColor: "var(--color-border)" }}
     >
       <div className="grid px-4 py-3 sm:grid-cols-[170px_1fr]" style={{ borderBottom: "1px solid var(--color-border)" }}>
         <span className="text-[9px] uppercase tracking-[0.16em]" style={{ ...mono, color: "var(--color-ink-soft)" }}>

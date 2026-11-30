@@ -10,11 +10,6 @@ export interface TrackerContext {
   external: TrackerGroupContext;
 }
 
-const emptyContext = (): TrackerGroupContext => ({
-  excluded: false,
-  exception: false,
-});
-
 const isGroupContext = (value: unknown): value is TrackerGroupContext =>
   Boolean(
     value &&

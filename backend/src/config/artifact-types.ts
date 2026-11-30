@@ -59,7 +59,7 @@ export interface PolicyArtifact {
 }
 
 export interface BlocklistHeader {
-  indexKind: "mphf" | "sorted";
+  indexKind: "mphf";
   seed: number;
   bucketCount: number;
   tableSize: number;

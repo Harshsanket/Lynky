@@ -10,8 +10,10 @@ import { corsMiddleware } from "../middleware/cors.middleware.js";
 import { jsonMiddleware } from "../middleware/json.middleware.js";
 import { databaseConnectionMiddleware } from "../middleware/database.middleware.js";
 import { rateLimitMiddleware } from "../middleware/rate-limit.middleware.js";
+import { proxyAuthMiddleware } from "../middleware/proxy-auth.middleware.js";
 import { requestContextMiddleware } from "../middleware/request-context.middleware.js";
 import { metricsMiddleware, setMetricErrorCode } from "../service/metrics.service.js";
+import { setRedirectResponseHeaders } from "./utils/http-cache.js";
 import { env } from "./config/env.js";
 import { logError } from "../service/logger.js";
 import {
@@ -21,19 +23,26 @@ import {
 import { getRequestContext } from "../service/request-context.service.js";
 import healthRoutes from "../routes/health.routes.js";
 
+import metricsMaintenanceRoutes from "../routes/metrics-maintenance.routes.js";
 import pingRoutes from "../routes/ping.routes.js";
 import urlRoutes from "../routes/url.routes.js";
 import externalApiRoutes from "../routes/external-api.routes.js";
+import mcpRoutes from "../routes/mcp.routes.js";
 import statusRoutes from "../routes/status.routes.js";
 import adminRoutes from "../routes/admin.routes.js";
 import redirectRoutes from "../routes/redirect.routes.js";
+import tempMetricsRoutes from "../routes/temp-metrics.routes.js";
 
 const app = express();
 
-// Trust the first proxy (Vercel) in production so `req.ip` and rate limiting
-// resolve the real client address. In development the origin is hit directly,
-// so trusting the proxy would let clients spoof `X-Forwarded-For`.
-app.set("trust proxy", env.isProduction ? 1 : false);
+// Trust the first proxy (Vercel / trusted frontend proxy) when running in
+// production or behind INTERNAL_PROXY_SECRET so `req.ip` and rate limiting
+// resolve the real client address. In direct local dev, trusting the proxy
+// would let clients spoof `X-Forwarded-For`.
+app.set(
+  "trust proxy",
+  env.isProduction || env.INTERNAL_PROXY_SECRET ? 1 : false
+);
 
 app.disable("x-powered-by");
 
@@ -48,24 +57,36 @@ app.use(
   })
 );
 app.use(requestContextMiddleware);
+// The scheduled route authenticates QStash against its own original body.
+app.use(metricsMaintenanceRoutes);
+// Set response policy before proxy authentication, JSON parsing and throttling.
+app.use("/api/v1/r", (_req, res, next) => {
+  setRedirectResponseHeaders(res);
+  next();
+});
+// Authenticate the proxy before parsing bodies or recording Redis metrics.
+app.use(proxyAuthMiddleware);
 app.use(corsMiddleware);
 app.use(cookieParser());
 app.use(metricsMiddleware);
+// Reserve scoped capacity before malformed JSON or a rejected request can
+// incur Redis metrics writes.
+app.use(rateLimitMiddleware);
 app.use(jsonMiddleware);
 
 /* -------------------------------------------------------------------------- */
 /*  Routes                                                                     */
 /* -------------------------------------------------------------------------- */
 
-// Global limit applies to every route, including health/readiness.
-app.use(rateLimitMiddleware);
-
-// Liveness/readiness stay database-independent; the limiter may touch Redis
-// or its memory fallback before these handlers run.
+// Liveness and readiness stay database-independent.
 app.use("/", healthRoutes);
 
 // Compatibility ping.
 app.use("/api/v1", pingRoutes);
+
+if (!env.isProduction) {
+  app.use("/api/v1", tempMetricsRoutes);
+}
 
 // Public cached status/stats. These connect to Mongo only on a cache miss.
 app.use("/api/v1", statusRoutes);
@@ -77,24 +98,25 @@ app.use(
   adminRoutes
 );
 
-// Public URL shortening (frontend home page). The link limiter is applied on
-// the create route itself so reads do not consume the link budget.
-app.use(
-  "/api/v1",
-  databaseConnectionMiddleware,
-  urlRoutes
-);
+// Apply the frontend checks and MongoDB connection only on web creation.
+app.use("/api/v1", urlRoutes);
 
-// Authenticated external API (scripts, iPhone Shortcuts). The create route
-// applies its own link limiter.
+// Authenticated external API (scripts, iPhone Shortcuts).
 app.use(
   "/api/v1/api",
   databaseConnectionMiddleware,
   externalApiRoutes
 );
 
-// Short-code redirect: `/<code>` → original (cleaned) destination.
-app.use("/", redirectRoutes);
+// Stateless Streamable HTTP MCP endpoint for AI agents.
+app.use(
+  "/api/v1/mcp",
+  databaseConnectionMiddleware,
+  mcpRoutes
+);
+
+// Short-code resolve API: POST `/api/v1/r/<code>` returns a verified destination.
+app.use("/api/v1", redirectRoutes);
 
 /* -------------------------------------------------------------------------- */
 /*  Centralised 404 + error handling                                           */

@@ -27,7 +27,7 @@ export const isNegativelyCached = (code: string): boolean => {
   return true;
 };
 
-export const markNegative = (code: string): void => {
+export const markNegative = (code: string, ttlMs = NEGATIVE_TTL_MS): void => {
   const now = Date.now();
 
   if (negative.size >= MAX_ENTRIES) {
@@ -42,7 +42,7 @@ export const markNegative = (code: string): void => {
     }
   }
 
-  negative.set(code, now + NEGATIVE_TTL_MS);
+  negative.set(code, now + ttlMs);
 };
 
 export const clearNegative = (code: string): void => {

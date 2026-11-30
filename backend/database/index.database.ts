@@ -19,6 +19,11 @@ const CONNECTION_OPTIONS = {
   // Keep the pool small for serverless runtimes.
   maxPoolSize: 10,
   connectTimeoutMS: 10000,
+  ...(env.isProduction && env.SYSADMIN_RECOVERY_PEPPER ? {
+    tls: true,
+    tlsAllowInvalidCertificates: false,
+    tlsAllowInvalidHostnames: false,
+  } : {}),
 } satisfies mongoose.ConnectOptions;
 
 // Fail fast when buffering is accidentally left on for a query.

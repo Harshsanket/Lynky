@@ -7,6 +7,7 @@ import { validateUrl } from "../service/url-validator.service.js";
 import { initializeEngines } from "../service/engines/runtime.js";
 import { initializeCache } from "../service/redis.client.js";
 import { startTelemetrySampler } from "../service/telemetry.service.js";
+import { reportRedisUnavailable } from "../service/redis-quota.service.js";
 import { logError, logInfo } from "../service/logger.js";
 
 /**
@@ -71,8 +72,7 @@ const logEffectiveConfig = (): void => {
     apiKeyLength: env.API_KEY_LENGTH,
     apiKeyMonthlyLimit: env.API_KEY_MONTHLY_LIMIT,
     upstashRedisConfigured: Boolean(env.UPSTASH_REDIS_REST_URL),
-    globalRateLimitPerHour: env.GLOBAL_RATE_LIMIT_PER_HOUR,
-    linkRateLimitPer15Min: env.LINK_RATE_LIMIT_PER_15_MIN,
+    trafficLimits: env.TRAFFIC_LIMITS,
     serverStageTimings: env.SERVER_STAGE_TIMINGS,
     hotVisitThreshold: env.HOT_VISIT_THRESHOLD,
     hotWindowSeconds: env.HOT_WINDOW_SECONDS,
@@ -92,8 +92,14 @@ const startServer = async () => {
 
   runValidatorSmokeTest();
 
-  await initializeCache();
-  await connectDatabase();
+  if (env.isProduction) {
+    // Traffic and readiness connect lazily. Provider outages must not
+    // prevent a fresh instance from serving verified cache hits.
+    void initializeCache().catch(reportRedisUnavailable);
+  } else {
+    await initializeCache();
+    await connectDatabase();
+  }
 
   startTelemetrySampler();
 

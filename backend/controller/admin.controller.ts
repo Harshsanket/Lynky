@@ -5,17 +5,15 @@ import {
   AdminAuthError,
   clearSessionCookieOptions,
   csrfTokenMatches,
-  deleteAdminSession,
-  ensureAdminConfigured,
+  endAdminSession,
   getAdminSessionFromRequest,
-  loginAdmin,
-  readAdminSessionCookie,
-  sessionCookieOptions,
+  withAdminMutation,
 } from "../service/admin-auth.service.js";
 import {
   getDashboardMetrics,
   listErrors,
   markRequestMetric,
+  markRoutineAdminSuccess,
   setMetricErrorCode,
 } from "../service/metrics.service.js";
 import {
@@ -27,15 +25,15 @@ import {
   setApiKeyStatus,
 } from "../service/api-key.service.js";
 import { getLatestTestReport } from "../service/test-report.service.js";
+import { getMonthlyMetrics } from "../service/monthly-metrics.service.js";
+import { getProviderUsage } from "../service/provider-usage.service.js";
+import { runMetricsMaintenance } from "../service/metric-drain.service.js";
+import { checkRedisHeadroom, hasRedisHeadroom } from "../service/redis-quota.service.js";
 import { logError } from "../service/logger.js";
-import type { IAdminSession } from "../models/admin-session.models.js";
 
 const noStore = (res: Response): void => {
   res.setHeader("Cache-Control", "no-store");
 };
-
-const clientIp = (req: Request): string =>
-  req.ip || req.socket.remoteAddress || "unknown";
 
 const sendAuthError = (res: Response, error: AdminAuthError): Response => {
   if (error.statusCode === 401) {
@@ -48,9 +46,7 @@ const sendAuthError = (res: Response, error: AdminAuthError): Response => {
   });
 };
 
-const requireSession = async (req: Request): Promise<IAdminSession> => {
-  ensureAdminConfigured();
-
+const requireSession = async (req: Request) => {
   const session = await getAdminSessionFromRequest(req);
 
   if (!session) {
@@ -60,20 +56,17 @@ const requireSession = async (req: Request): Promise<IAdminSession> => {
   return session;
 };
 
-/** Apply to every non-GET admin handler that carries a session cookie. */
-const requireCsrf = (
-  session: IAdminSession,
-  req: Request
-): void => {
-  if (
-    !csrfTokenMatches(
-      req.header("x-csrf-token"),
-      session.csrfToken
-    )
-  ) {
+const requireCsrfSession = async (req: Request): Promise<void> => {
+  const session = await requireSession(req);
+  if (!csrfTokenMatches(req.get("x-csrf-token"), session.csrfToken)) {
     throw new AdminAuthError("Invalid request.", 403, "csrf_failed");
   }
 };
+
+const getSysadminMetrics = async () => ({
+  ...await getDashboardMetrics(),
+  hourlyRefresh: env.METRICS_MODE === "stream" && Boolean(env.QSTASH_METRICS),
+});
 
 const API_KEY_ID = /^[a-f0-9]{24}$/i;
 
@@ -129,53 +122,6 @@ const handleAdminApiKeyError = (
   });
 };
 
-export const adminLoginController = async (
-  req: Request,
-  res: Response
-) => {
-  noStore(res);
-
-  try {
-    const { username, password } = req.body ?? {};
-    const result = await loginAdmin(
-      username,
-      password,
-      clientIp(req)
-    );
-
-    res.cookie(
-      ADMIN_SESSION_COOKIE,
-      result.sessionId,
-      sessionCookieOptions()
-    );
-
-    return res.status(200).json({
-      success: true,
-      data: {
-        authenticated: true,
-        username: result.username,
-        csrfToken: result.csrfToken,
-        loggedInAt: result.loggedInAt.toISOString(),
-        lastSeenAt: result.lastSeenAt.toISOString(),
-      },
-    });
-  } catch (error) {
-    if (error instanceof AdminAuthError) {
-      return sendAuthError(res, error);
-    }
-
-    setMetricErrorCode(res, "admin_login_error", "Unable to sign in.");
-    logError("admin_login_error", error, {
-      errorCode: "admin_login_error",
-    });
-
-    return res.status(500).json({
-      success: false,
-      message: "Unable to sign in.",
-    });
-  }
-};
-
 export const adminLogoutController = async (
   req: Request,
   res: Response
@@ -183,15 +129,7 @@ export const adminLogoutController = async (
   noStore(res);
 
   try {
-    const session = await requireSession(req);
-
-    requireCsrf(session, req);
-
-    const sessionId = readAdminSessionCookie(req);
-
-    if (sessionId) {
-      await deleteAdminSession(sessionId);
-    }
+    await endAdminSession(req);
 
     res.clearCookie(
       ADMIN_SESSION_COOKIE,
@@ -226,20 +164,18 @@ export const adminSessionController = async (
     const session = await getAdminSessionFromRequest(req);
 
     if (!session) {
+      if (req.cookies?.[ADMIN_SESSION_COOKIE] === undefined) markRoutineAdminSuccess(res);
+      else markRequestMetric(res, "authFailures");
       return res.status(200).json({
         success: true,
         data: { authenticated: false },
       });
     }
 
+    markRoutineAdminSuccess(res);
     return res.status(200).json({
       success: true,
-      data: {
-        authenticated: true,
-        csrfToken: session.csrfToken,
-        loggedInAt: session.createdAt.toISOString(),
-        lastSeenAt: session.lastSeenAt.toISOString(),
-      },
+      data: session,
     });
   } catch (error) {
     setMetricErrorCode(
@@ -266,8 +202,8 @@ export const adminMetricsController = async (
 
   try {
     await requireSession(req);
-    const metrics = await getDashboardMetrics();
-
+    const metrics = await getSysadminMetrics();
+    markRoutineAdminSuccess(res);
     return res.status(200).json({
       success: true,
       data: metrics,
@@ -290,6 +226,113 @@ export const adminMetricsController = async (
       success: false,
       message: "Metrics are unavailable.",
     });
+  }
+};
+
+export const adminDashboardController = async (req: Request, res: Response) => {
+  noStore(res);
+  try {
+    await requireSession(req);
+    const [metrics, keys] = await Promise.allSettled([getSysadminMetrics(), listApiKeys()]);
+    if (metrics.status === "rejected") logError("admin_metrics_error", metrics.reason);
+    if (keys.status === "rejected") logError("admin_api_key_error", keys.reason);
+    if (metrics.status === "fulfilled" && keys.status === "fulfilled") markRoutineAdminSuccess(res);
+    if (metrics.status === "rejected" && keys.status === "rejected") {
+      setMetricErrorCode(res, "admin_dashboard_unavailable", "Dashboard is unavailable.");
+      return res.status(503).json({ success: false, message: "Dashboard is unavailable." });
+    }
+    return res.json({
+      success: true,
+      data: {
+        metrics: metrics.status === "fulfilled" ? metrics.value : null,
+        keys: keys.status === "fulfilled" ? keys.value : null,
+      },
+    });
+  } catch (error) {
+    if (error instanceof AdminAuthError) return sendAuthError(res, error);
+    setMetricErrorCode(res, "admin_dashboard_unavailable", "Dashboard is unavailable.");
+    logError("admin_dashboard_unavailable", error);
+    return res.status(503).json({ success: false, message: "Dashboard is unavailable." });
+  }
+};
+
+export const adminMetricsRefreshController = async (req: Request, res: Response) => {
+  noStore(res);
+  try {
+    await requireCsrfSession(req);
+    if (env.METRICS_MODE !== "stream") {
+      return res.status(409).json({ success: false, message: "Stream metrics are disabled." });
+    }
+
+    await checkRedisHeadroom().catch(() => {});
+    const result = await runMetricsMaintenance({ streamOnly: true });
+    if (result.deferred) {
+      return res.status(409).json({
+        success: false,
+        message: hasRedisHeadroom()
+          ? "A metrics refresh is already running. Try again shortly."
+          : "Metrics refresh is paused while Redis is unavailable or low on quota.",
+      });
+    }
+
+    return res.json({ success: true, data: { ...result, metrics: await getSysadminMetrics() } });
+  } catch (error) {
+    if (error instanceof AdminAuthError) return sendAuthError(res, error);
+    setMetricErrorCode(res, "admin_metrics_refresh_error", "Unable to refresh metrics.");
+    logError("admin_metrics_refresh_error", error, { errorCode: "admin_metrics_refresh_error" });
+    return res.status(503).json({ success: false, message: "Unable to refresh metrics. Try again shortly." });
+  }
+};
+
+export const adminMonthlyMetricsController = async (req: Request, res: Response) => {
+  noStore(res);
+
+  try {
+    await requireSession(req);
+    const month = req.query.month;
+    const now = new Date();
+    if (month !== undefined && (typeof month !== "string" ||
+        !/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(month) || month > now.toISOString().slice(0, 7))) {
+      return res.status(400).json({ success: false, message: "Choose a current or past month in YYYY-MM format." });
+    }
+
+    const data = await getMonthlyMetrics(month, now);
+    markRoutineAdminSuccess(res);
+    return res.json({ success: true, data });
+  } catch (error) {
+    if (error instanceof AdminAuthError) {
+      return sendAuthError(res, error);
+    }
+    setMetricErrorCode(res, "admin_monthly_metrics_error", "Monthly metrics are unavailable.");
+    logError("admin_monthly_metrics_error", error, { errorCode: "admin_monthly_metrics_error" });
+    return res.status(503).json({ success: false, message: "Monthly metrics are unavailable." });
+  }
+};
+
+export const adminProviderUsageController = async (req: Request, res: Response) => {
+  noStore(res);
+  const controller = new AbortController();
+  const abort = () => {
+    if (!res.writableEnded) controller.abort();
+  };
+  res.once("close", abort);
+
+  try {
+    await requireCsrfSession(req);
+    if (controller.signal.aborted) return;
+    const data = await getProviderUsage(controller.signal);
+    if (!controller.signal.aborted) {
+      markRoutineAdminSuccess(res);
+      return res.json({ success: true, data });
+    }
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    if (error instanceof AdminAuthError) return sendAuthError(res, error);
+    setMetricErrorCode(res, "admin_provider_usage_error", "Provider usage is unavailable.");
+    logError("admin_provider_usage_error", error, { errorCode: "admin_provider_usage_error" });
+    return res.status(503).json({ success: false, message: "Provider usage is unavailable." });
+  } finally {
+    res.removeListener("close", abort);
   }
 };
 
@@ -387,6 +430,7 @@ export const adminApiKeysController = async (
   try {
     await requireSession(req);
     const keys = await listApiKeys();
+    markRoutineAdminSuccess(res);
 
     return res.status(200).json({
       success: true,
@@ -404,10 +448,7 @@ export const adminCreateApiKeyController = async (
   noStore(res);
 
   try {
-    const session = await requireSession(req);
-
-    requireCsrf(session, req);
-
+    await requireSession(req);
     const rawLabel = req.body?.label;
 
     if (typeof rawLabel !== "string") {
@@ -436,7 +477,7 @@ export const adminCreateApiKeyController = async (
       );
     }
 
-    const result = await provisionApiKey({ label });
+    const result = await withAdminMutation(req, (session) => provisionApiKey({ label }, session));
 
     return res.status(201).json({
       success: true,
@@ -457,13 +498,7 @@ export const adminResetApiKeyUsageController = async (
   noStore(res);
 
   try {
-    const session = await requireSession(req);
-
-    requireCsrf(session, req);
-
-    const key = await resetApiKeyUsage(
-      parseApiKeyId(req.params.id)
-    );
+    const key = await withAdminMutation(req, (session) => resetApiKeyUsage(parseApiKeyId(req.params.id), session));
 
     if (!key) {
       throw new ApiKeyError(
@@ -488,14 +523,7 @@ const setApiKeyStatusController = (
   noStore(res);
 
   try {
-    const session = await requireSession(req);
-
-    requireCsrf(session, req);
-
-    const key = await setApiKeyStatus(
-      parseApiKeyId(req.params.id),
-      status
-    );
+    const key = await withAdminMutation(req, (session) => setApiKeyStatus(parseApiKeyId(req.params.id), status, session));
 
     if (!key) {
       throw new ApiKeyError(
@@ -527,11 +555,7 @@ export const adminDeleteApiKeyController = async (
   noStore(res);
 
   try {
-    const session = await requireSession(req);
-
-    requireCsrf(session, req);
-
-    const key = await deleteApiKey(parseApiKeyId(req.params.id));
+    const key = await withAdminMutation(req, (session) => deleteApiKey(parseApiKeyId(req.params.id), session));
 
     if (!key) {
       throw new ApiKeyError(

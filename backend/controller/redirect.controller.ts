@@ -8,22 +8,27 @@ import { validateUrl } from "../service/url-validator.service.js";
 import {
   getCachedLink,
   invalidateLinkCache,
-  markHotLink,
   parseCachedLink,
   recordVisitWindow,
   setCachedLink,
-  slideCachedLink,
   type CachedLink,
 } from "../service/link-cache.service.js";
 import {
   isNegativelyCached,
   markNegative,
 } from "../service/negative-cache.service.js";
+import { recordClick } from "../service/click-accounting.service.js";
+import { RedirectLookupUnavailable, resolveColdLink } from "../service/redirect-lookup.service.js";
+import { hashCode } from "../service/code-hash.service.js";
+import { hasRedisHeadroom, isMetricsPaused } from "../service/redis-quota.service.js";
 import {
-  recordClick,
-  flushPendingClicks,
-} from "../service/click-accounting.service.js";
-import { findLinkForRedirect } from "../service/link-lookup.service.js";
+  cacheRepeatedMissingRedirect,
+  cacheResolvedRedirect,
+  getRedirectCacheEntry,
+  invalidateRedirectEntry,
+  rememberMissingRedirect,
+  type RedirectCacheResult,
+} from "../service/redirect-cache.service.js";
 import {
   sendShortLinkGone,
   sendShortLinkNotFound,
@@ -34,6 +39,7 @@ import {
   setMetricErrorCode,
 } from "../service/metrics.service.js";
 import { runInBackground } from "../src/utils/background.js";
+import { recordTempRedirectMetric } from "../service/temp-metrics.service.js";
 
 const validateStoredDestination = (originalUrl: string): void => {
   // Blocklists are deliberately skipped at redirect time: a list update must
@@ -47,125 +53,94 @@ const validateStoredDestination = (originalUrl: string): void => {
 };
 
 const sendServerError = (res: Response, message: string): Response => {
-  res.setHeader("Cache-Control", "no-store");
-
   return res.status(500).json({
     success: false,
     message,
   });
 };
 
-const scheduleFailureCount = (code: string): void => {
-  runInBackground(() => recordClick(code, false), {
+const captureClick = (res: Response, code: string, success: boolean): void => {
+  if (res.locals.metricsSuppressed || isMetricsPaused()) return;
+
+  if (env.METRICS_MODE === "stream" && env.CLICK_STORAGE_MODE === "hybrid") {
+    res.locals.redirectClick = { codeHash: hashCode(code), success };
+    return;
+  }
+
+  runInBackground(() => recordClick(code, success), {
     event: "redirect_background_failed",
-    errorCode: "redirect_background_failed",
     maxAttempts: 1,
-    context: { operation: "redirectToOriginalUrl", counted: "failure" },
   });
 };
 
-const scheduleHotSuccess = (
-  code: string,
-  cached: CachedLink
-): void => {
-  runInBackground(
-    async () => {
-      await Promise.all([
-        recordClick(code, true),
-        slideCachedLink(code, cached.expiresAt),
-      ]);
-      await flushPendingClicks(code);
-    },
-    {
-      event: "redirect_background_failed",
-      errorCode: "redirect_background_failed",
-      maxAttempts: 1,
-      context: { operation: "redirectToOriginalUrl", cached: true },
-    }
-  );
+const cacheColdSuccess = (tier: RedirectCacheResult["tier"], code: string, link: CachedLink): void => {
+  if (env.REDIRECT_CACHE_MODE !== "legacy") {
+    runInBackground(() => cacheResolvedRedirect(tier, code, link), {
+      event: "redirect_cache_write_failed", maxAttempts: 1,
+    });
+  } else if (tier === "redis" && hasRedisHeadroom()) {
+    runInBackground(async () => {
+      if (await recordVisitWindow(code) >= env.HOT_VISIT_THRESHOLD) await setCachedLink(code, link);
+    }, { event: "redirect_cache_write_failed", maxAttempts: 1 });
+  }
 };
 
-const scheduleColdSuccess = (
-  code: string,
-  expiresAt: Date,
-  encryptedOriginalUrl: string
-): void => {
-  runInBackground(
-    async () => {
-      const [visits] = await Promise.all([
-        recordVisitWindow(code),
-        recordClick(code, true, { writeLinkNow: true }),
-      ]);
-
-      await flushPendingClicks(code);
-
-      if (visits >= env.HOT_VISIT_THRESHOLD) {
-        await markHotLink(code, expiresAt);
-        // The hot tier must hold exactly what Mongo holds: ciphertext. The
-        // decrypted destination is only for the already-sent 302.
-        await setCachedLink(code, {
-          originalUrl: encryptedOriginalUrl,
-          expiresAt,
-        });
-      }
-    },
-    {
-      event: "redirect_background_failed",
-      errorCode: "redirect_background_failed",
-      maxAttempts: 1,
-      context: { operation: "redirectToOriginalUrl", cached: false },
-    }
-  );
+const readLegacyRedirectCache = async (res: Response, code: string): Promise<RedirectCacheResult> => {
+  const preflight = res.locals.redirectCacheRaw as string | null | undefined;
+  const link = preflight === undefined ? await getCachedLink(code) : parseCachedLink(preflight);
+  if (preflight && !link) await invalidateLinkCache(code);
+  return { tier: "redis", link, missing: !link && isNegativelyCached(code) };
 };
 
-/**
- * Redirect `/code` to the stored (cleaned) destination.
- *
- * The lookup is user-facing; click accounting and cache maintenance run after
- * the response through `runInBackground`. Hot links are served from Redis
- * without touching MongoDB. Cold/missing links fall back to Mongo, with a
- * 30-second local negative cache for repeated false codes.
- */
 export const redirectToOriginalUrl = async (
   req: Request<{ code: string }>,
   res: Response
 ) => {
   const { code } = req.params;
+  const totalStart = performance.now();
+  let cacheLookupMs = 0;
+  let mongoLookupMs = 0;
+  let decryptValidateMs = 0;
 
   try {
-    const preflightRaw = res.locals.redirectCacheRaw as
-      | string
-      | null
-      | undefined;
-    let cached: CachedLink | null;
-
-    if (preflightRaw !== undefined) {
-      cached = parseCachedLink(preflightRaw);
-
-      if (preflightRaw && !cached) {
-        await invalidateLinkCache(code);
-      }
-    } else {
-      cached = await getCachedLink(code);
-    }
+    const cacheStart = performance.now();
+    const degraded = res.locals.redisDegraded === true;
+    const { tier, link: cached, missing } =
+      env.REDIRECT_CACHE_MODE === "legacy" && !degraded
+        ? await readLegacyRedirectCache(res, code)
+        : await getRedirectCacheEntry(code);
+    cacheLookupMs = performance.now() - cacheStart;
 
     if (cached) {
       markRequestMetric(res, "cacheHit");
-      markRequestMetric(res, "redisHit");
-      markRequestMetric(res, "redisCalls");
+      if (tier === "redis") {
+        markRequestMetric(res, "redisHit");
+        markRequestMetric(res, "redisCalls");
+      }
 
       try {
+        const dvStart = performance.now();
         const originalUrl = decryptUrl(cached.originalUrl);
 
         validateStoredDestination(originalUrl);
+        decryptValidateMs = performance.now() - dvStart;
 
+        markRequestMetric(res, "redirects");
+        captureClick(res, code, true);
         sendSuccessfulRedirect(res, originalUrl);
-        scheduleHotSuccess(code, cached);
+        recordTempRedirectMetric({
+          status: 200,
+          outcome: "hot_cache",
+          cacheLookupMs,
+          mongoLookupMs: 0,
+          decryptValidateMs,
+          totalLookupMs: performance.now() - totalStart,
+        });
         return;
       } catch (error) {
         // A corrupt/stale cache entry must not turn into a broken redirect;
         // drop it and retry through MongoDB.
-        await invalidateLinkCache(code);
+        await invalidateRedirectEntry(tier, code);
 
         logWarn("link_cache_entry_rejected", {
           operation: "redirectToOriginalUrl",
@@ -175,48 +150,85 @@ export const redirectToOriginalUrl = async (
       }
     } else {
       markRequestMetric(res, "cacheMiss");
-      markRequestMetric(res, "redisMiss");
-      markRequestMetric(res, "redisCalls");
+      if (tier === "redis") {
+        markRequestMetric(res, "redisMiss");
+        markRequestMetric(res, "redisCalls");
+      }
     }
 
-    if (isNegativelyCached(code)) {
-      sendShortLinkNotFound(req, res);
-      scheduleFailureCount(code);
+    if (missing) {
+      if (tier === "runtime" && isNegativelyCached(code)) {
+        runInBackground(() => cacheRepeatedMissingRedirect(code), {
+          event: "redirect_negative_cache_write_failed", maxAttempts: 1,
+        });
+      }
+      captureClick(res, code, false);
+      sendShortLinkNotFound(res);
+      recordTempRedirectMetric({
+        status: 404,
+        outcome: "negative_cache",
+        cacheLookupMs,
+        mongoLookupMs: 0,
+        decryptValidateMs: 0,
+        totalLookupMs: performance.now() - totalStart,
+      });
       return;
     }
 
     let link;
 
     try {
-      link = await findLinkForRedirect(code);
+      const mongoStart = performance.now();
+      const fallback = degraded || tier === "mongo" || (tier === "redis" && env.REDIRECT_CACHE_MODE !== "legacy");
+      link = await resolveColdLink(code, fallback);
+      mongoLookupMs = performance.now() - mongoStart;
       markRequestMetric(res, "mongoCalls");
     } catch (error) {
+      res.locals.metricsSuppressed = true;
       setMetricErrorCode(
         res,
         "database_unavailable",
         "Database is unavailable, please try again later"
       );
-      logError("request_error", error, {
+      if (!(error instanceof RedirectLookupUnavailable)) logError("request_error", error, {
         errorCode: "database_unavailable",
         operation: "redirectToOriginalUrl",
       });
 
+      res.setHeader("Retry-After", "5");
       res.status(503).json({
         success: false,
         message: "Database is unavailable, please try again later",
       });
-      scheduleFailureCount(code);
+      recordTempRedirectMetric({
+        status: 503,
+        outcome: "error",
+        cacheLookupMs,
+        mongoLookupMs,
+        decryptValidateMs: 0,
+        totalLookupMs: performance.now() - totalStart,
+      });
       return;
     }
 
     if (!link) {
-      markNegative(code);
-      sendShortLinkNotFound(req, res);
-      scheduleFailureCount(code);
+      if (env.REDIRECT_CACHE_MODE === "legacy") markNegative(code);
+      else rememberMissingRedirect(code);
+      captureClick(res, code, false);
+      sendShortLinkNotFound(res);
+      recordTempRedirectMetric({
+        status: 404,
+        outcome: "not_found",
+        cacheLookupMs,
+        mongoLookupMs,
+        decryptValidateMs: 0,
+        totalLookupMs: performance.now() - totalStart,
+      });
       return;
     }
 
     let originalUrl: string;
+    const dvStart = performance.now();
 
     try {
       originalUrl = decryptUrl(link.originalUrl);
@@ -232,8 +244,16 @@ export const redirectToOriginalUrl = async (
         kind: "corruption",
       });
 
+      captureClick(res, code, false);
       sendServerError(res, "Unable to resolve destination");
-      scheduleFailureCount(code);
+      recordTempRedirectMetric({
+        status: 500,
+        outcome: "error",
+        cacheLookupMs,
+        mongoLookupMs,
+        decryptValidateMs: performance.now() - dvStart,
+        totalLookupMs: performance.now() - totalStart,
+      });
       return;
     }
 
@@ -242,7 +262,8 @@ export const redirectToOriginalUrl = async (
     } catch (error) {
       const policyFailure = error instanceof PublicError;
 
-      markNegative(code);
+      if (env.REDIRECT_CACHE_MODE === "legacy") markNegative(code);
+      captureClick(res, code, false);
 
       if (policyFailure) {
         logWarn("redirect_destination_rejected", {
@@ -263,17 +284,43 @@ export const redirectToOriginalUrl = async (
       }
 
       if (policyFailure) {
-        sendShortLinkGone(req, res);
+        sendShortLinkGone(res);
+        recordTempRedirectMetric({
+          status: 410,
+          outcome: "gone",
+          cacheLookupMs,
+          mongoLookupMs,
+          decryptValidateMs: performance.now() - dvStart,
+          totalLookupMs: performance.now() - totalStart,
+        });
       } else {
         sendServerError(res, "Unable to resolve destination");
+        recordTempRedirectMetric({
+          status: 500,
+          outcome: "error",
+          cacheLookupMs,
+          mongoLookupMs,
+          decryptValidateMs: performance.now() - dvStart,
+          totalLookupMs: performance.now() - totalStart,
+        });
       }
 
-      scheduleFailureCount(code);
       return;
     }
 
+    decryptValidateMs = performance.now() - dvStart;
+    markRequestMetric(res, "redirects");
+    captureClick(res, code, true);
     sendSuccessfulRedirect(res, originalUrl);
-    scheduleColdSuccess(code, link.expiresAt, link.originalUrl);
+    recordTempRedirectMetric({
+      status: 200,
+      outcome: "cold_mongo",
+      cacheLookupMs,
+      mongoLookupMs,
+      decryptValidateMs,
+      totalLookupMs: performance.now() - totalStart,
+    });
+    cacheColdSuccess(tier, code, link);
   } catch (error) {
     setMetricErrorCode(res, "request_error", "Unable to redirect");
     logError("request_error", error, {
@@ -281,7 +328,15 @@ export const redirectToOriginalUrl = async (
       operation: "redirectToOriginalUrl",
     });
 
+    captureClick(res, code, false);
     sendServerError(res, "Unable to redirect");
-    scheduleFailureCount(code);
+    recordTempRedirectMetric({
+      status: 500,
+      outcome: "error",
+      cacheLookupMs,
+      mongoLookupMs,
+      decryptValidateMs,
+      totalLookupMs: performance.now() - totalStart,
+    });
   }
 };

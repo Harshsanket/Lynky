@@ -1,187 +1,176 @@
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import type { NextFunction, Request, Response } from "express";
 import { env } from "../src/config/env.js";
-import { logWarn } from "../service/logger.js";
-import {
-  consumeGlobalRateLimit,
-  consumeRedirectRateLimitAndCache,
-} from "../service/rate-limit.service.js";
+import { logError, logWarn } from "../service/logger.js";
+import { recordHourlyTraffic, recordRedirectTrafficAndReadCache } from "../service/rate-limit.service.js";
 import { CacheRateLimitStore } from "../service/rate-limit-store.service.js";
+import { recordTempRateLimitHit } from "../service/temp-metrics.service.js";
+import { canUseRedis, refreshRedisHeadroom, reportRedisUnavailable } from "../service/redis-quota.service.js";
+import { setRedirectResponseHeaders } from "../src/utils/http-cache.js";
+import { getClientIp } from "./proxy-auth.middleware.js";
+import { refundRoutineAdminMetric, reserveTrafficQuota, type TrafficScope } from "../service/traffic-quota.service.js";
+import { runInBackground } from "../src/utils/background.js";
+import { isRoutineAdminSuccess } from "../service/metrics.service.js";
 
-/**
- * Rate-limit identity.
- *
- * `X-Forwarded-For` is only honoured in production, where the request is
- * guaranteed to arrive through Vercel's edge (which appends the real client
- * address as the rightmost entry). In development the origin is hit directly,
- * so the raw socket address is used — otherwise the header could be spoofed
- * to rotate the limit bucket indefinitely.
- *
- * `ipKeyGenerator` returns the IPv4 unchanged but normalises IPv6 to its /56
- * subnet, so a single attacker cannot rotate through an address block to
- * bypass the limits.
- */
-const keyGenerator = (req: Request): string => {
-  const ip = env.isProduction
-    ? req.ip
-    : req.socket.remoteAddress;
+const exemptPaths = new Set([
+  "/health",
+  "/ready",
+  "/api/v1/health",
+  "/api/v1/ready",
+  "/api/v1/ping",
+  "/api/v1/temp-metrics",
+  "/api/v1/temp-metrics/reset",
+  "/api/v1/temp-metrics/client-redirect",
+]);
 
-  return ipKeyGenerator(ip || "unknown");
+const trafficScope = (path: string): TrafficScope | undefined => {
+  if (/^\/sysadmin\/api(?:\/|$)/.test(path)) return "sysadmin";
+  if (/^\/api\/v1\/(?:api|mcp)(?:\/|$)/.test(path)) return "api";
 };
 
-const handler = (
-  req: Request,
-  res: Response,
-  _next: unknown,
-  options: { statusCode: number; message: unknown }
-) => {
-  logWarn("rate_limited", {
-    route: req.baseUrl || "<unmatched>",
-    method: req.method,
-    status: options.statusCode,
-    errorCode: "rate_limited",
-  });
-
-  return res.status(options.statusCode).json(options.message);
+const redisCommandCost = (scope: TrafficScope, path: string, method: string): number => {
+  // Hourly increment, up to four IP-limit commands, XADD and up to three invalidation attempts.
+  if (scope === "api") return 9;
+  // A manual drain can do four reads, four deletes, and acquire and release its lock.
+  return method === "POST" && /^\/sysadmin\/api\/metrics\/refresh\/?$/.test(path) ? 14 : 2;
 };
 
-const redirectCodeFor = (req: Request): string | null => {
-  if (req.method !== "GET") {
-    return null;
+let emergencyWindow = 0;
+let emergencyRequests = 0;
+let emergencyAdminRequests = 0;
+
+const allowEmergency = (route: "redirect" | "admin", units = 1): boolean => {
+  const window = Math.floor(Date.now() / 60_000);
+  if (window !== emergencyWindow) {
+    emergencyWindow = window;
+    emergencyRequests = 0;
+    emergencyAdminRequests = 0;
   }
-
-  if (req.path === "/health" || req.path === "/ready") {
-    return null;
-  }
-
-  const match = req.path.match(/^\/([A-Za-z0-9_-]+)$/);
-
-  return match?.[1] ?? null;
+  return route === "redirect"
+    ? ++emergencyRequests <= env.REDIRECT_EMERGENCY_RATE_LIMIT_PER_MIN
+    : (emergencyAdminRequests += units) <= env.SYSADMIN_EMERGENCY_RATE_LIMIT_PER_MIN;
 };
 
-/** Global throttle applied to every request (anti-DoS backstop). */
-export const rateLimitMiddleware = async (
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> => {
+const unavailable = (res: Response): void => {
+  res.setHeader("Retry-After", "15");
+  res.setHeader("Cache-Control", "no-store");
+  res.status(503).json({ success: false, message: "Service is temporarily busy. Please try again." });
+};
+
+const rateLimitMessage = "Too many requests. Please try again later.";
+const apiWindowMs = 15 * 60 * 1_000;
+const sharedApiIpLimit = env.TRAFFIC_LIMITS.api.per15Minutes > 0 ? rateLimit({
+  windowMs: apiWindowMs,
+  limit: env.TRAFFIC_LIMITS.api.per15Minutes,
+  keyGenerator: (req) => ipKeyGenerator(getClientIp(req)),
+  handler: (_req, res) => {
+    recordTempRateLimitHit();
+    logWarn("rate_limited", { scope: "api", window: "quarter" });
+    res.status(429).json({ success: false, message: rateLimitMessage });
+  },
+  store: new CacheRateLimitStore("rl:api-ip", apiWindowMs, !env.isProduction),
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+}) : null;
+
+const admitScopedBudget = async (
+  res: Response, scope: TrafficScope, units: number, path: string, method: string
+): Promise<boolean> => {
+  res.setHeader("Cache-Control", "no-store");
   try {
-    const redirectCode = redirectCodeFor(req);
-    const result = redirectCode
-      ? await consumeRedirectRateLimitAndCache(redirectCode)
-      : await consumeGlobalRateLimit();
-
-    if ("cachedRaw" in result) {
-      res.locals.redirectCacheRaw = result.cachedRaw;
-    }
-
-    res.setHeader("X-RateLimit-Limit", String(result.limit));
-    res.setHeader(
-      "X-RateLimit-Remaining",
-      String(Math.max(0, result.limit - result.count))
+    const quota = await reserveTrafficQuota(
+      scope, env.TRAFFIC_LIMITS[scope], units, redisCommandCost(scope, path, method)
     );
-    res.setHeader(
-      "X-RateLimit-Reset",
-      String(
-        Math.floor(Date.now() / 1000) + result.retryAfterSeconds
-      )
-    );
-
-    if (!result.allowed) {
-      res.setHeader("Retry-After", String(result.retryAfterSeconds));
-
-      logWarn("rate_limited", {
-        route: req.baseUrl || "<unmatched>",
-        method: req.method,
-        status: 429,
-        errorCode: "rate_limited",
-      });
-
+    if (quota.retryAt) {
+      // A quota denial is in the access log. Sending it to Redis would allow
+      // rejected traffic to spend beyond the command budget.
+      res.locals.skipRedisRequestMetrics = true;
+      logWarn("rate_limited", { scope, window: quota.window });
+      res.setHeader("Retry-After", String(Math.max(1, Math.ceil((quota.retryAt - Date.now()) / 1_000))));
       res.status(429).json({
         success: false,
-        message: "Too many requests. Please try again later.",
+        message: quota.window === "month" ? "Monthly Redis budget exhausted." : rateLimitMessage,
       });
-
-      return;
+      return false;
     }
-
-    next();
+    const reservation = quota.reservation;
+    if (scope === "sysadmin" && reservation) {
+      res.once("finish", () => {
+        if (isRoutineAdminSuccess(res)) runInBackground(() => refundRoutineAdminMetric(reservation), {
+          event: "traffic_quota_refund_failed", maxAttempts: 1,
+        });
+      });
+    }
+    return true;
   } catch (error) {
-    // The cache store already falls back to memory; reaching this branch means
-    // even the fallback failed. Let the request through rather than turning a
-    // limiter outage into a full outage.
-    logWarn("rate_limit_failure", {
-      errorCode: "rate_limited",
-      message: (error as Error)?.message ?? String(error),
-    });
-
-    next();
+    res.locals.skipRedisRequestMetrics = true;
+    logError("traffic_quota_unavailable", error, { scope });
+    unavailable(res);
+    return false;
   }
 };
 
-const USAGE_WINDOW_MS = 15 * 60 * 1000;
-const LINK_WINDOW_MS = 15 * 60 * 1000;
-const ADMIN_LOGIN_WINDOW_MS = 15 * 60 * 1000;
+/** Request caps apply only to the external API and Sysadmin. */
+export const rateLimitMiddleware = async (
+  req: Request, res: Response, next: NextFunction
+): Promise<void> => {
+  const path = (req.path ?? "").toLowerCase();
+  if (exemptPaths.has(path.replace(/\/$/, ""))) return next();
 
-/** Small throttle for API-key usage reads / probing attempts. */
-export const usageRateLimitMiddleware = rateLimit({
-  windowMs: USAGE_WINDOW_MS,
-  limit: 60,
+  const scope = trafficScope(path);
+  const units = scope === "sysadmin" && (req.method === "GET" || req.method === "HEAD") &&
+    /^\/sysadmin\/api\/dashboard\/?$/.test(path) ? 2 : 1;
+  if (scope && !await admitScopedBudget(res, scope, units, path, req.method)) return;
 
-  keyGenerator,
-  handler,
-  store: new CacheRateLimitStore("rl:usage", USAGE_WINDOW_MS),
+  const redirectCode = req.method === "POST" ? /^\/api\/v1\/r\/([0-9A-Za-z]{1,64})\/?$/i.exec(req.path)?.[1] : undefined;
+  if (redirectCode) setRedirectResponseHeaders(res);
+  if ((scope || redirectCode) && env.METRICS_MODE === "stream") refreshRedisHeadroom();
 
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
+  try {
+    if (env.isProduction && !canUseRedis()) throw new Error("Redis circuit open");
+    if (redirectCode && env.REDIRECT_CACHE_MODE === "legacy") {
+      res.locals.redirectCacheRaw = await recordRedirectTrafficAndReadCache(redirectCode);
+      return next();
+    }
+    const result = await recordHourlyTraffic(scope, units);
+    if (!scope) return next();
 
-  message: {
-    success: false,
-    message: "Too many requests. Please try again later.",
-  },
+    const hourLimit = env.TRAFFIC_LIMITS[scope].perHour;
+    if (hourLimit) {
+      res.setHeader("X-RateLimit-Limit", String(hourLimit));
+      res.setHeader("X-RateLimit-Remaining", String(Math.max(0, hourLimit - result.count)));
+      res.setHeader("X-RateLimit-Reset", String(Math.floor(Date.now() / 1_000) + result.retryAfterSeconds));
 
-  statusCode: 429,
-});
+      if (result.count > hourLimit) {
+        recordTempRateLimitHit();
+        logWarn("rate_limited", { scope, window: "hour" });
+        res.setHeader("Retry-After", String(result.retryAfterSeconds));
+        res.status(429).json({ success: false, message: rateLimitMessage });
+        return;
+      }
+    }
 
-/** Stricter throttle for URL-creation endpoints (frontend + API). */
-export const linkRateLimitMiddleware = rateLimit({
-  windowMs: LINK_WINDOW_MS,
-  limit: env.LINK_RATE_LIMIT_PER_15_MIN,
+    if (scope === "api" && sharedApiIpLimit) {
+      await sharedApiIpLimit(req, res, (error?: unknown) => {
+        if (!error) return next();
+        reportRedisUnavailable();
+        res.locals.metricsSuppressed = true;
+        unavailable(res);
+      });
+      return;
+    }
+    next();
+  } catch {
+    if (!env.isProduction) return next();
+    if (canUseRedis()) reportRedisUnavailable();
+    res.locals.redisDegraded = true;
+    res.locals.metricsSuppressed = true;
 
-  keyGenerator,
-  handler,
-  store: new CacheRateLimitStore("rl:link", LINK_WINDOW_MS),
-
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
-
-  message: {
-    success: false,
-    message: "Too many requests. Please try again later.",
-  },
-
-  statusCode: 429,
-});
-
-/** Per-IP throttle in front of the sysadmin login route. */
-export const adminLoginRateLimitMiddleware = rateLimit({
-  windowMs: ADMIN_LOGIN_WINDOW_MS,
-  limit: 20,
-
-  keyGenerator,
-  handler,
-  store: new CacheRateLimitStore(
-    "rl:admin-login",
-    ADMIN_LOGIN_WINDOW_MS
-  ),
-
-  standardHeaders: "draft-8",
-  legacyHeaders: false,
-
-  message: {
-    success: false,
-    message: "Too many requests. Please try again later.",
-  },
-
-  statusCode: 429,
-});
+    // Existing links keep Turnstile and a tighter database admission budget.
+    const publicRead = (req.method === "GET" || req.method === "HEAD") &&
+      /^\/api\/v1\/(?:status|stats)\/?$/.test(path);
+    if (publicRead || (redirectCode && allowEmergency("redirect")) ||
+        (scope === "sysadmin" && allowEmergency("admin", units))) return next();
+    unavailable(res);
+  }
+};

@@ -1,5 +1,5 @@
 import { connectDatabase } from "../database/index.database.js";
-import { Link, type ILink } from "../models/link.models.js";
+import { Link, linkCodeHashFilter, type ILink } from "../models/link.models.js";
 import { hashCode } from "./code-hash.service.js";
 
 export type RedirectLink = Pick<
@@ -20,9 +20,9 @@ export const findLinkForRedirect = async (
   await connectDatabase();
 
   const current = await Link.findOne({
-    codeHash: hashCode(code),
+    ...linkCodeHashFilter(hashCode(code)),
     expiresAt: { $gt: new Date() },
-  }).lean();
+  }).setOptions({ timeoutMS: 1500 }).lean();
 
   return (current as unknown as RedirectLink | null) ?? null;
 };

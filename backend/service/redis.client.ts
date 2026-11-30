@@ -37,6 +37,9 @@ export const MINUTE_METRIC_FIELDS = [
   "redisCalls",
   "authFailures",
   "shortCodeExhausted",
+  "linksGenerated",
+  "linksCreated",
+  "redirects",
 ] as const;
 
 export type MinuteMetricField = (typeof MINUTE_METRIC_FIELDS)[number];
@@ -49,6 +52,7 @@ export interface RecordMinuteMetricsInput {
   epoch: string;
   route: string;
   durationMs: number;
+  maxDurationMs?: number;
   fields: Record<string, number>;
 }
 
@@ -85,7 +89,9 @@ export const validateMinuteMetricsInput = (
 
   if (
     !Number.isInteger(input.durationMs) ||
-    input.durationMs < 0
+    input.durationMs < 0 ||
+    (input.maxDurationMs !== undefined &&
+      (!Number.isInteger(input.maxDurationMs) || input.maxDurationMs < input.durationMs))
   ) {
     throw new Error("invalid minute metric duration");
   }
@@ -106,7 +112,10 @@ export const validateMinuteMetricsInput = (
 export interface CacheStore {
   get(key: string): Promise<string | null>;
   set(key: string, value: string, ttlSeconds?: number): Promise<void>;
-  del(key: string): Promise<void>;
+  del(...keys: string[]): Promise<void>;
+  appendMetricBatch(payload: string): Promise<void>;
+  readMetricBatches(limit: number): Promise<Array<{ id: string; payload: string }>>;
+  deleteMetricBatches(ids: string[]): Promise<void>;
   delIfEquals(key: string, value: string): Promise<boolean>;
   incrBy(key: string, delta: number, ttlSeconds?: number): Promise<number>;
   incrByWithTtl(
@@ -118,6 +127,10 @@ export interface CacheStore {
   expire(key: string, ttlSeconds: number): Promise<void>;
   hGetAll(key: string): Promise<Record<string, string>>;
   getHashAndDelete(key: string): Promise<Record<string, string>>;
+  claimCounterBatch(key: string, id: string): Promise<Record<string, string>>;
+  acknowledgeCounterBatch(key: string, id: string, options?: CounterBatchAcknowledgement): Promise<void>;
+  recordClicks(input: ClickCounterInput): Promise<string[]>;
+  dueClicks(key: string, now: number, limit: number): Promise<string[]>;
   hIncrBy(key: string, field: string, delta: number): Promise<number>;
   setNx(key: string, value: string, ttlSeconds: number): Promise<boolean>;
   hSet(key: string, field: string, value: string): Promise<void>;
@@ -134,6 +147,31 @@ export interface CacheStore {
     linkKey: string
   ): Promise<{ count: number; cachedRaw: string | null }>;
 }
+
+export interface CounterBatchIndex {
+  membersKey: string;
+  member: string;
+  parentKey: string;
+  parentMember: string;
+}
+
+interface CounterBatchAcknowledgement {
+  metricIndex?: CounterBatchIndex;
+  clickDueKey?: string;
+}
+
+interface ClickCounterInput {
+  keys: string[];
+  dueKey: string;
+  success: boolean;
+  now: number;
+  intervalMs: number;
+  threshold: number;
+  ttlSeconds: number;
+}
+
+const processingFor = (key: string) => `${key}:processing`;
+const COUNTER_RETRY_TTL = 2 * 60 * 60;
 
 export interface MetricKeyTtl {
   key: string;
@@ -157,6 +195,7 @@ const KEY_PREFIX =
   env.NODE_ENV === "test" ? "lynky:test:" : "lynky:";
 
 const prefixed = (key: string): string => `${KEY_PREFIX}${key}`;
+const metricStreamKey = prefixed("metrics:stream:v1");
 
 /**
  * HGETALL may arrive as a flat [field, value, ...] array (automatic
@@ -214,6 +253,9 @@ export const normalizeHash = (raw: unknown): Record<string, string> => {
  */
 export class MemoryCacheStore implements CacheStore {
   private readonly entries = new Map<string, MemoryEntry>();
+  private readonly clickDue = new Map<string, Map<string, number>>();
+  private readonly metricBatches = new Map<string, string>();
+  private nextMetricBatch = 0;
 
   private getEntry(key: string): MemoryEntry | null {
     const entry = this.entries.get(prefixed(key));
@@ -254,8 +296,20 @@ export class MemoryCacheStore implements CacheStore {
     this.setEntry(key, value, ttlSeconds);
   }
 
-  async del(key: string): Promise<void> {
-    this.entries.delete(prefixed(key));
+  async del(...keys: string[]): Promise<void> {
+    for (const key of keys) this.entries.delete(prefixed(key));
+  }
+
+  async appendMetricBatch(payload: string): Promise<void> {
+    this.metricBatches.set(`${++this.nextMetricBatch}-0`, payload);
+  }
+
+  async readMetricBatches(limit: number): Promise<Array<{ id: string; payload: string }>> {
+    return Array.from(this.metricBatches, ([id, payload]) => ({ id, payload })).slice(0, limit);
+  }
+
+  async deleteMetricBatches(ids: string[]): Promise<void> {
+    for (const id of ids) this.metricBatches.delete(id);
   }
 
   async delIfEquals(key: string, value: string): Promise<boolean> {
@@ -377,6 +431,64 @@ export class MemoryCacheStore implements CacheStore {
     return result;
   }
 
+  async claimCounterBatch(key: string, id: string): Promise<Record<string, string>> {
+    const processing = processingFor(key);
+    const claimed = this.getEntry(processing);
+    if (claimed?.value instanceof Map) return Object.fromEntries(claimed.value);
+
+    const active = this.getEntry(key);
+    if (!(active?.value instanceof Map)) return {};
+    active.value.set("batchId", id);
+    this.setEntry(processing, active.value, COUNTER_RETRY_TTL);
+    this.entries.delete(prefixed(key));
+    return Object.fromEntries(active.value);
+  }
+
+  async acknowledgeCounterBatch(key: string, id: string, options?: CounterBatchAcknowledgement): Promise<void> {
+    const processing = this.getEntry(processingFor(key));
+    if (processing?.value instanceof Map && processing.value.get("batchId") === id) {
+      this.entries.delete(prefixed(processingFor(key)));
+    }
+    if (this.getEntry(key) || this.getEntry(processingFor(key))) return;
+    if (options?.clickDueKey) this.clickDue.get(options.clickDueKey)?.delete(key);
+    const index = options?.metricIndex;
+    if (!index) return;
+    const members = this.getEntry(index.membersKey);
+    if (members?.value instanceof Set) members.value.delete(index.member);
+    if (!(members?.value instanceof Set) || members.value.size === 0) {
+      await this.sRem(index.parentKey, index.parentMember);
+    }
+  }
+
+  async recordClicks(input: ClickCounterInput): Promise<string[]> {
+    const due = this.clickDue.get(input.dueKey) ?? new Map<string, number>();
+    this.clickDue.set(input.dueKey, due);
+    return input.keys.filter((key) => {
+      const entry = this.getEntry(key);
+      const hash = entry?.value instanceof Map ? entry.value : new Map<string, string>();
+      const attempts = Number(hash.get("attempts") ?? 0) + 1;
+      const outcome = input.success ? "success" : "failed";
+      const startedAt = Number(hash.get("startedAtMs") ?? input.now);
+      hash.set("startedAtMs", String(startedAt));
+      hash.set("lastVisitedAtMs", String(input.now));
+      hash.set("attempts", String(attempts));
+      hash.set(outcome, String(Number(hash.get(outcome) ?? 0) + 1));
+      if (!due.has(key)) due.set(key, startedAt + input.intervalMs);
+      this.setEntry(key, hash, input.ttlSeconds);
+      return attempts >= input.threshold || startedAt + input.intervalMs <= input.now;
+    });
+  }
+
+  async dueClicks(key: string, now: number, limit: number): Promise<string[]> {
+    const due = this.clickDue.get(key);
+    if (!due) return [];
+    for (const counter of due.keys()) {
+      if (!this.getEntry(counter) && !this.getEntry(processingFor(counter))) due.delete(counter);
+    }
+    return [...due].filter(([, at]) => at <= now)
+      .sort((a, b) => a[1] - b[1]).slice(0, limit).map(([counter]) => counter);
+  }
+
   async setNx(
     key: string,
     value: string,
@@ -483,41 +595,20 @@ export class MemoryCacheStore implements CacheStore {
   ): Promise<void> {
     validateMinuteMetricsInput(input);
 
+    const existing = this.getEntry(input.key)?.value;
+    const hash = existing instanceof Map ? existing : new Map<string, string>();
     for (const [field, delta] of Object.entries(input.fields)) {
-      await this.hIncrBy(input.key, field, delta);
+      hash.set(field, String(Number(hash.get(field) ?? 0) + delta));
     }
-
-    const existing = await this.hGetAll(input.key);
-    const currentMin = Number(existing.minMs ?? 0);
-    const currentMax = Number(existing.maxMs ?? 0);
-
-    if (
-      existing.minMs === undefined ||
-      input.durationMs < currentMin
-    ) {
-      await this.hSet(
-        input.key,
-        "minMs",
-        String(input.durationMs)
-      );
+    hash.set("minMs", String(Math.min(Number(hash.get("minMs") ?? Infinity), input.durationMs)));
+    hash.set("maxMs", String(Math.max(Number(hash.get("maxMs") ?? 0), input.maxDurationMs ?? input.durationMs)));
+    this.setEntry(input.key, hash, input.ttlSeconds);
+    for (const [key, member] of [[input.pendingKey, input.epoch], [input.routesKey, input.route]] as const) {
+      const previous = this.getEntry(key)?.value;
+      const set = previous instanceof Set ? previous : new Set<string>();
+      set.add(member);
+      this.setEntry(key, set, input.ttlSeconds);
     }
-
-    if (
-      existing.maxMs === undefined ||
-      input.durationMs > currentMax
-    ) {
-      await this.hSet(
-        input.key,
-        "maxMs",
-        String(input.durationMs)
-      );
-    }
-
-    await this.expire(input.key, input.ttlSeconds);
-    await this.sAdd(input.pendingKey, input.epoch);
-    await this.expire(input.pendingKey, input.ttlSeconds);
-    await this.sAdd(input.routesKey, input.route);
-    await this.expire(input.routesKey, input.ttlSeconds);
   }
 
   async pipeline(commands: CachePipelineCommand[]): Promise<void> {
@@ -573,7 +664,8 @@ const RECORD_MINUTE_METRICS_SCRIPT =
   "local epoch = ARGV[2]; " +
   "local route = ARGV[3]; " +
   "local duration = tonumber(ARGV[4]); " +
-  "for i = 5, #ARGV, 2 do " +
+  "local maxDuration = tonumber(ARGV[5]); " +
+  "for i = 6, #ARGV, 2 do " +
   "redis.call('HINCRBY', KEYS[1], ARGV[i], ARGV[i + 1]); " +
   "end; " +
   "local min = redis.call('HGET', KEYS[1], 'minMs'); " +
@@ -581,8 +673,8 @@ const RECORD_MINUTE_METRICS_SCRIPT =
   "if not min or duration < tonumber(min) then " +
   "redis.call('HSET', KEYS[1], 'minMs', duration); " +
   "end; " +
-  "if not max or duration > tonumber(max) then " +
-  "redis.call('HSET', KEYS[1], 'maxMs', duration); " +
+  "if not max or maxDuration > tonumber(max) then " +
+  "redis.call('HSET', KEYS[1], 'maxMs', maxDuration); " +
   "end; " +
   "redis.call('EXPIRE', KEYS[1], ttl); " +
   "redis.call('SADD', KEYS[2], epoch); " +
@@ -590,6 +682,45 @@ const RECORD_MINUTE_METRICS_SCRIPT =
   "redis.call('SADD', KEYS[3], route); " +
   "redis.call('EXPIRE', KEYS[3], ttl); " +
   "return 1";
+
+const CLAIM_COUNTER_BATCH = `
+  if redis.call('EXISTS', KEYS[2]) == 0 and redis.call('EXISTS', KEYS[1]) == 1 then
+    redis.call('RENAME', KEYS[1], KEYS[2])
+    redis.call('HSET', KEYS[2], 'batchId', ARGV[1])
+    redis.call('EXPIRE', KEYS[2], ARGV[2])
+  end
+  return redis.call('HGETALL', KEYS[2])
+`;
+
+const ACK_COUNTER_BATCH = `
+  if redis.call('HGET', KEYS[2], 'batchId') == ARGV[1] then
+    redis.call('DEL', KEYS[2])
+  end
+  if redis.call('EXISTS', KEYS[1], KEYS[2]) ~= 0 then return 0 end
+  if #KEYS == 3 then redis.call('ZREM', KEYS[3], ARGV[2]) end
+  if #KEYS == 4 then
+    redis.call('SREM', KEYS[3], ARGV[2])
+    if redis.call('SCARD', KEYS[3]) == 0 then redis.call('SREM', KEYS[4], ARGV[3]) end
+  end
+  return 1
+`;
+
+const RECORD_CLICKS = `
+  local ready = {}
+  local now, interval, threshold = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
+  for i = 2, #KEYS do
+    local key = KEYS[i]
+    redis.call('HSETNX', key, 'startedAtMs', ARGV[1])
+    local started = tonumber(redis.call('HGET', key, 'startedAtMs'))
+    local attempts = redis.call('HINCRBY', key, 'attempts', 1)
+    redis.call('HINCRBY', key, ARGV[4], 1)
+    redis.call('HSET', key, 'lastVisitedAtMs', ARGV[1])
+    redis.call('EXPIRE', key, ARGV[5])
+    redis.call('ZADD', KEYS[1], 'NX', started + interval, ARGV[i + 4])
+    if attempts >= threshold or started + interval <= now then table.insert(ready, ARGV[i + 4]) end
+  end
+  return ready
+`;
 
 /**
  * Upstash REST store. Disabling automatic deserialization keeps all values as
@@ -614,8 +745,31 @@ class UpstashCacheStore
     await this.client.set(prefixed(key), value, { ex: ttlSeconds });
   }
 
-  async del(key: string): Promise<void> {
-    await this.client.del(prefixed(key));
+  async del(...keys: string[]): Promise<void> {
+    if (keys.length) await this.client.del(...keys.map(prefixed));
+  }
+
+  async appendMetricBatch(payload: string): Promise<void> {
+    await this.client.xadd(metricStreamKey, "*", { payload });
+  }
+
+  async readMetricBatches(limit: number): Promise<Array<{ id: string; payload: string }>> {
+    const reply: unknown = await this.client.xrange(metricStreamKey, "-", "+", limit);
+    // The client disables automatic deserialization, so XRANGE returns
+    // [id, [field, value, ...]] tuples like Redis itself.
+    if (!Array.isArray(reply)) throw new Error("Invalid metrics stream response");
+    return reply.map((entry) => {
+      const [id, fields] = entry as [unknown, unknown];
+      if (typeof id !== "string" || !Array.isArray(fields) ||
+        fields[0] !== "payload" || typeof fields[1] !== "string") {
+        throw new Error("Invalid metrics stream entry");
+      }
+      return { id, payload: fields[1] };
+    });
+  }
+
+  async deleteMetricBatches(ids: string[]): Promise<void> {
+    if (ids.length) await this.client.xdel(metricStreamKey, ids);
   }
 
   async delIfEquals(key: string, value: string): Promise<boolean> {
@@ -718,6 +872,38 @@ class UpstashCacheStore
     return normalizeHash(raw);
   }
 
+  async claimCounterBatch(key: string, id: string): Promise<Record<string, string>> {
+    const raw = await this.client.eval(CLAIM_COUNTER_BATCH,
+      [prefixed(key), prefixed(processingFor(key))], [id, COUNTER_RETRY_TTL]);
+    return normalizeHash(raw);
+  }
+
+  async acknowledgeCounterBatch(key: string, id: string, options?: CounterBatchAcknowledgement): Promise<void> {
+    const keys = [key, processingFor(key)];
+    const args = [id];
+    if (options?.clickDueKey) {
+      keys.push(options.clickDueKey);
+      args.push(key);
+    } else if (options?.metricIndex) {
+      const index = options.metricIndex;
+      keys.push(index.membersKey, index.parentKey);
+      args.push(index.member, index.parentMember);
+    }
+    await this.client.eval(ACK_COUNTER_BATCH, keys.map(prefixed), args);
+  }
+
+  async recordClicks(input: ClickCounterInput): Promise<string[]> {
+    return this.client.eval<string[], string[]>(RECORD_CLICKS,
+      [input.dueKey, ...input.keys].map(prefixed), [
+        String(input.now), String(input.intervalMs), String(input.threshold),
+        input.success ? "success" : "failed", String(input.ttlSeconds), ...input.keys,
+      ]);
+  }
+
+  async dueClicks(key: string, now: number, limit: number): Promise<string[]> {
+    return this.client.zrange<string[]>(prefixed(key), 0, now, { byScore: true, offset: 0, count: limit });
+  }
+
   async setNx(
     key: string,
     value: string,
@@ -770,6 +956,7 @@ class UpstashCacheStore
       input.epoch,
       input.route,
       String(input.durationMs),
+      String(input.maxDurationMs ?? input.durationMs),
     ];
 
     for (const [field, delta] of Object.entries(input.fields)) {

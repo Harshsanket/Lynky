@@ -1,34 +1,11 @@
-/**
- * DetailRow — one row in the API contract details table
- * (method / endpoint / auth / input / output / quota).
- */
+import { mono } from "../../lib/theme";
 
-import { mono, body } from "../../lib/theme";
-
-export default function DetailRow({ label, value, note, tone = "neutral" }) {
-  const color =
-    tone === "clean"
-      ? "var(--color-clean)"
-      : tone === "dirty"
-        ? "var(--color-dirty)"
-        : "var(--color-ink)";
-
+export default function DetailRow({ label, value, note }) {
   return (
-    <div
-      className="grid border-t py-4 first:border-t-0 sm:grid-cols-[130px_150px_1fr] sm:items-baseline sm:gap-5"
-      style={{ borderColor: "var(--color-border)" }}
-    >
-      <span className="text-[9px] uppercase tracking-[0.14em]" style={{ ...mono, color: "var(--color-ink-soft)" }}>
-        {label}
-      </span>
-
-      <span className="mt-1 text-sm sm:mt-0" style={{ ...mono, color }}>
-        {value}
-      </span>
-
-      <p className="mt-1 text-xs leading-relaxed sm:mt-0 sm:text-sm" style={{ ...body, color: "var(--color-ink-soft)" }}>
-        {note}
-      </p>
+    <div className="grid gap-1 border-t border-(--color-border) px-4 py-4 first:border-t-0 sm:grid-cols-[76px_minmax(0,1fr)_minmax(0,1.6fr)] sm:items-baseline sm:gap-4 sm:px-5">
+      <span className="text-xs text-(--color-dirty)" style={mono}>{label}</span>
+      <span className="text-sm font-medium text-(--color-ink)">{value}</span>
+      <p className="text-sm leading-relaxed">{note}</p>
     </div>
   );
 }

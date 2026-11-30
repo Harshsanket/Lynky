@@ -1,24 +1,23 @@
 /**
- * RedirectCacheFigure — layered redirect path from browser/CDN through local
- * negative cache, Redis hot cache, Mongo cold read, and click accounting.
+ * RedirectCacheFigure — the static page and verified resolver path.
  */
 
 import { mono, body } from "../../lib/theme";
 import FigureFrame from "./FigureFrame";
 
 const LAYERS = [
-  ["browser / CDN", "cached not-found or redirect response"],
-  ["local negative", "bounded 30s false-code memory"],
-  ["Redis hot", "link + hot state, 15m sliding TTL"],
-  ["Mongo cold", "durable link row + decrypt"],
-  ["302", "successful redirect, no-store"],
+  ["CDN page", "lightweight short-link page"],
+  ["Resolver", "Turnstile verification"],
+  ["Runtime Cache", "encrypted link or confirmed miss"],
+  ["MongoDB", "indexed lookup on a cache miss"],
+  ["JSON result", "browser opens the destination"],
 ];
 
 export default function RedirectCacheFigure() {
   return (
     <FigureFrame
       index="07"
-      title="The redirect path tries the cheapest layer first."
+      title="The resolver verifies the token before looking up the link."
       note="hot / cold"
     >
       <div className="grid gap-px sm:grid-cols-5" style={{ backgroundColor: "var(--color-border)" }}>
@@ -45,8 +44,8 @@ export default function RedirectCacheFigure() {
           color: "var(--color-ink-soft)",
         }}
       >
-        Click accounting runs beside the path. A newly created code clears its
-        local negative marker immediately.
+        The resolver response uses no-store. Click and request metrics join
+        the Redis queue after the response when stream metrics are enabled.
       </div>
     </FigureFrame>
   );

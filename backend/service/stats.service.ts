@@ -1,6 +1,11 @@
+import mongoose from "mongoose";
 import { Stats } from "../models/stats.models.js";
 import { connectDatabase } from "../database/index.database.js";
 import { getCacheStore } from "./redis.client.js";
+import { env } from "../src/config/env.js";
+import { readStreamMetricBatches } from "./metric-stream.service.js";
+import { getCommittedStreamBatches } from "./counter-batch.service.js";
+import { canUseRedis, hasRedisHeadroom } from "./redis-quota.service.js";
 import { pendingGlobalKey } from "./click-keys.js";
 import { runInBackground } from "../src/utils/background.js";
 
@@ -11,14 +16,20 @@ import { runInBackground } from "../src/utils/background.js";
  * page (and `/status`) from querying MongoDB on every visit. Redis holds only
  * unflushed deltas, never the authoritative totals.
  */
-export interface StatsSnapshot {
+interface RolledUpStats {
   totalLinks: number;
   totalRedirects: number;
   totalClicksAttempts: number;
   totalClicksSuccess: number;
   totalClicksFailed: number;
+  metricsRolledUpAt?: Date;
+  metricsIncompleteMonths?: string[];
+}
+
+export interface StatsSnapshot extends RolledUpStats {
   pendingRedirects: number;
   stale?: boolean;
+  pendingRedirectsStale?: boolean;
 }
 
 const CACHE_TTL_MS = 30_000;
@@ -26,22 +37,34 @@ const CACHE_TTL_MS = 30_000;
 let cache: { value: StatsSnapshot; expiresAt: number } | null = null;
 let inflight: Promise<StatsSnapshot> | null = null;
 
-const readPendingGlobal = async (): Promise<number> => {
-  try {
-    const pending = await getCacheStore().hGetAll(pendingGlobalKey);
-    const success = Number(pending.success ?? 0);
+const PENDING_LIMIT = 192;
+const isStreamConfigured = () => env.METRICS_MODE === "stream" || Boolean(env.QSTASH_METRICS);
 
-    return Number.isFinite(success) ? success : 0;
+const readPendingGlobal = async (): Promise<{ count: number; stale: boolean }> => {
+  if (!canUseRedis() || !hasRedisHeadroom()) return { count: 0, stale: true };
+
+  try {
+    const store = getCacheStore();
+    const legacy = await store.hGetAll(pendingGlobalKey);
+    let count = Number(legacy.success ?? 0) || 0;
+    if (!isStreamConfigured()) return { count, stale: false };
+
+    const entries = await readStreamMetricBatches(PENDING_LIMIT + 1);
+    const batches = new Map(entries.slice(0, PENDING_LIMIT).map(({ batch }) => [batch.id, batch]));
+    const committed = await getCommittedStreamBatches([...batches.keys()]);
+    for (const [id, batch] of batches) {
+      if (!committed.has(id)) count += batch.events.filter((event) => event.click?.success).length;
+    }
+    return { count, stale: entries.length > PENDING_LIMIT };
   } catch {
-    return 0;
+    return { count: 0, stale: true };
   }
 };
 
-const readStats = async (): Promise<StatsSnapshot> => {
+export const getRolledUpStatsSnapshot = async (): Promise<RolledUpStats> => {
   await connectDatabase();
 
   const stats = await Stats.findOne({ key: "global" }).lean();
-  const pendingRedirects = await readPendingGlobal();
 
   return {
     totalLinks: stats?.totalLinks ?? 0,
@@ -49,14 +72,29 @@ const readStats = async (): Promise<StatsSnapshot> => {
     totalClicksAttempts: stats?.totalClicksAttempts ?? 0,
     totalClicksSuccess: stats?.totalClicksSuccess ?? 0,
     totalClicksFailed: stats?.totalClicksFailed ?? 0,
-    pendingRedirects,
+    ...(stats?.metricsRolledUpAt ? { metricsRolledUpAt: stats.metricsRolledUpAt } : {}),
+    ...(stats?.metricsIncompleteMonths?.length ? { metricsIncompleteMonths: stats.metricsIncompleteMonths } : {}),
+  };
+};
+
+const readStats = async (): Promise<StatsSnapshot> => {
+  const stats = await getRolledUpStatsSnapshot();
+  const pending = await readPendingGlobal();
+  return {
+    ...stats,
+    pendingRedirects: pending.count,
+    ...(pending.stale ? { pendingRedirectsStale: true } : {}),
   };
 };
 
 export const getStatsSnapshot = async (
-  options: { force?: boolean } = {}
+  options: { force?: boolean; cachedOnly?: boolean } = {}
 ): Promise<StatsSnapshot> => {
   const now = Date.now();
+  if (options.cachedOnly) {
+    if (!cache) throw new Error("Public stats snapshot is unavailable");
+    return { ...cache.value, stale: true };
+  }
 
   if (!options.force && cache && cache.expiresAt > now) {
     return cache.value;
@@ -85,6 +123,46 @@ export const getStatsSnapshot = async (
   return inflight;
 };
 
+let totalLinksCache: { totalLinks: number; expiresAt: number } | undefined;
+let totalLinksRequest: Promise<{ totalLinks: number; stale?: boolean }> | undefined;
+
+export const getTotalLinksSnapshot = async (
+  cachedOnly = false
+): Promise<{ totalLinks: number; stale?: boolean }> => {
+  if (cachedOnly) {
+    if (totalLinksCache) return { totalLinks: totalLinksCache.totalLinks, stale: true };
+    throw new Error("Public link count snapshot is unavailable");
+  }
+  if (totalLinksCache && totalLinksCache.expiresAt > Date.now()) return totalLinksCache;
+  totalLinksRequest ??= connectDatabase().then(async () => {
+    const stats = await Stats.findOne({ key: "global" }, { totalLinks: 1 }).lean();
+    const totalLinks = stats?.totalLinks ?? 0;
+    setCachedTotalLinks(totalLinks);
+    return { totalLinks };
+  }).catch((error: unknown) => {
+    if (totalLinksCache) return { totalLinks: totalLinksCache.totalLinks, stale: true };
+    throw error;
+  }).finally(() => { totalLinksRequest = undefined; });
+  return totalLinksRequest;
+};
+
+let gapSaved: string | undefined;
+let gapAttemptAfter = 0;
+export const markMetricsIncomplete = (): void => {
+  if (!env.isProduction || mongoose.connection.readyState !== 1 || Date.now() < gapAttemptAfter) return;
+
+  const month = new Date().toISOString().slice(0, 7);
+  if (gapSaved === month) return;
+  gapAttemptAfter = Date.now() + 5 * 60_000;
+  runInBackground(async () => {
+    await Stats.updateOne({ key: "global" }, { $addToSet: { metricsIncompleteMonths: month } }, {
+      upsert: true, timeoutMS: 1000,
+    });
+    gapSaved = month;
+    invalidateStatsCache();
+  }, { event: "metrics_incomplete_marker_failed", maxAttempts: 1 });
+};
+
 export const invalidateStatsCache = (): void => {
   if (cache) {
     cache.expiresAt = 0;
@@ -92,6 +170,7 @@ export const invalidateStatsCache = (): void => {
 };
 
 export const setCachedTotalLinks = (totalLinks: number): void => {
+  totalLinksCache = { totalLinks, expiresAt: Date.now() + CACHE_TTL_MS };
   if (cache) {
     cache = {
       value: { ...cache.value, totalLinks },

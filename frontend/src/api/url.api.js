@@ -4,11 +4,12 @@
 
 import { api } from "./client.api";
 
-export const createShortUrl = async (url) => {
+export const createShortUrl = async (url, turnstileToken) => {
   return api("/urls", {
     method: "POST",
     body: JSON.stringify({
       url,
+      ...(turnstileToken ? { turnstileToken } : {}),
     }),
   });
 };

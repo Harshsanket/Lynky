@@ -1,6 +1,12 @@
 import { env } from "../src/config/env.js";
 import { Link } from "../models/link.models.js";
-import { hashCode, generateCodeSalt, deriveCodeFromSalt, isValidCodeSalt } from "./code-hash.service.js";
+import {
+  hashCode,
+  generateCodeSalt,
+  deriveCodeFromSalt,
+  isValidCodeSalt,
+} from "./code-hash.service.js";
+import { isReservedShortCode } from "./shortcode-generater.service.js";
 import { hashUrl } from "./url-hasher.service.js";
 import { getPublicUrl } from "./url-public-generator.service.js";
 import { cleanUrl } from "./url-cleaner.service.js";
@@ -10,7 +16,7 @@ import { getExpirationDate } from "./url-expiration.service.js";
 import { encryptUrl } from "./encryption.service.js";
 import { assertNotOwnLink } from "./own-link.service.js";
 import { invalidateLinkCache } from "./link-cache.service.js";
-import { clearNegative } from "./negative-cache.service.js";
+import { invalidateRedirectAvailability, invalidateRuntimeRedirectHash } from "./redirect-cache.service.js";
 import { isValidCode } from "./shortcode-validator.service.js";
 import { logError, logWarn, redactUrl } from "./logger.js";
 import { runInBackground } from "../src/utils/background.js";
@@ -145,7 +151,7 @@ const adoptExistingLink = async (
       return null;
     }
 
-    clearNegative(knownCode);
+    await invalidateRedirectAvailability(knownCode);
 
     // Stable code: no rotation and no legacy Redis mapping. Refresh the edge
     // cache in the background; the old short URL already points at the same
@@ -177,6 +183,15 @@ const adoptExistingLink = async (
     const codegenStartedAt = timings ? performance.now() : 0;
     const codeSalt = generateCodeSalt();
     const code = deriveCodeFromSalt(urlHash, codeSalt);
+
+    if (isReservedShortCode(code)) {
+      addStageTime(timings, "codegenMs", codegenStartedAt);
+      if (timings) {
+        timings.codegenAttempts += 1;
+      }
+      continue;
+    }
+
     const codeHash = hashCode(code);
 
     addStageTime(timings, "codegenMs", codegenStartedAt);
@@ -207,8 +222,11 @@ const adoptExistingLink = async (
         return null;
       }
 
-      clearNegative(code);
-      await invalidateLinkCache(code);
+      await Promise.all([
+        invalidateRedirectAvailability(code),
+        existing.codeHash ? invalidateRuntimeRedirectHash(existing.codeHash) : undefined,
+        invalidateLinkCache(code),
+      ]);
 
       return {
         code,
@@ -298,11 +316,17 @@ export const prepareUrl = (
   timings: StageTimings | null = null
 ): PreparedUrl =>
   measureStageSync(timings, "algorithmsMs", () => {
-    const parsedUrl = validateUrl(inputUrl);
+    const parsedUrl = measureStageSync(timings, "validationMs", () => {
+      const parsed = validateUrl(inputUrl);
+      assertNotOwnLink(parsed);
+      return parsed;
+    });
 
-    assertNotOwnLink(parsedUrl);
+    void parsedUrl;
 
-    const cleanedUrl = cleanUrl(inputUrl);
+    const cleanedUrl = measureStageSync(timings, "cleaningMs", () =>
+      cleanUrl(inputUrl)
+    );
 
     /*
      * Cleaning may unwrap a redirect chain and change the destination host, so
@@ -311,11 +335,11 @@ export const prepareUrl = (
      * while the re-validation then applies every host-level check (shape, IP
      * ranges, public suffix, blocklists) to the unwrapped destination too.
      */
-    const cleanedParsedUrl = new URL(cleanedUrl);
-
-    assertNotOwnLink(cleanedParsedUrl);
-
-    validateUrl(cleanedUrl, { enforceMaxLength: false });
+    measureStageSync(timings, "validationMs", () => {
+      const cleanedParsedUrl = new URL(cleanedUrl);
+      assertNotOwnLink(cleanedParsedUrl);
+      validateUrl(cleanedUrl, { enforceMaxLength: false });
+    });
 
     return {
       cleanedUrl,
@@ -341,6 +365,15 @@ export const createShortUrlFromPrepared = async (
     const codegenStartedAt = timings ? performance.now() : 0;
     const codeSalt = generateCodeSalt();
     const code = deriveCodeFromSalt(urlHash, codeSalt);
+
+    if (isReservedShortCode(code)) {
+      addStageTime(timings, "codegenMs", codegenStartedAt);
+      if (timings) {
+        timings.codegenAttempts += 1;
+      }
+      continue;
+    }
+
     const codeHash = hashCode(code);
 
     addStageTime(timings, "codegenMs", codegenStartedAt);
@@ -363,7 +396,7 @@ export const createShortUrlFromPrepared = async (
           })
       );
 
-      clearNegative(code);
+      await invalidateRedirectAvailability(code);
       // New codes are stable: cache invalidation is a best-effort side effect
       // and does not block the create response.
       runInBackground(

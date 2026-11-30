@@ -5,11 +5,14 @@
  */
 
 import { Bug, Star } from "lucide-react";
+import { Link } from "react-router";
 import { mono, body, display } from "../lib/theme";
 import Section from "../components/Section";
 import LinkRow from "../components/about/LinkRow";
 import Principle from "../components/about/Principle";
 import ThanksRow from "../components/about/ThanksRow";
+
+const inlineLink = "underline underline-offset-4 hover:text-(--color-clean)";
 
 const THANKS = [
   {
@@ -17,6 +20,18 @@ const THANKS = [
     role: "rules",
     note: "For the community-maintained tracker and provider rules compiled into Lynky's cleaner.",
     url: "https://github.com/ClearURLs/Rules",
+  },
+  {
+    name: "AdGuard TrackParamFilter",
+    role: "rules",
+    note: "For query-parameter removal rules and exceptions.",
+    url: "https://github.com/AdguardTeam/AdguardFilters/tree/master/TrackParamFilter",
+  },
+  {
+    name: "Legitimate URL Shortener",
+    role: "rules",
+    note: "For site-specific rules that remove tracking parameters.",
+    url: "https://github.com/DandelionSprout/adfilt/blob/master/LegitimateURLShortener.txt",
   },
   {
     name: "HaGeZi",
@@ -49,10 +64,16 @@ const THANKS = [
     url: "https://www.mongodb.com",
   },
   {
-    name: "Redis",
+    name: "Upstash Redis",
     role: "infrastructure",
-    note: "For the hot-link cache and rate-limit fallback.",
-    url: "https://redis.io/",
+    note: "For hot-link caching, shared rate limits, and pending metric counters.",
+    url: "https://upstash.com/redis",
+  },
+  {
+    name: "Cloudflare Turnstile",
+    role: "infrastructure",
+    note: "For bot checks on the web form and Sysadmin recovery.",
+    url: "https://developers.cloudflare.com/turnstile/",
   },
 ];
 
@@ -111,6 +132,11 @@ const About = () => {
           The result is easier to read and share, less likely to expose unnecessary tracking
           information, and less likely to fill a conversation with an overlong URL or an unwanted
           automatic preview.
+        </p>
+        <p>
+          Shorten links on the web, through the <Link className={inlineLink} to="/api">API</Link>,
+          from the <Link className={inlineLink} to="/iphone-shortcut">iPhone share sheet</Link>,
+          or through an <Link className={inlineLink} to="/mcp">MCP client</Link>.
         </p>
       </Section>
 
@@ -215,8 +241,10 @@ const About = () => {
         title="The implementation is part of the explanation."
       >
         <p>
-          Lynky is source-available. The cleaning rules, API behavior, short-code generation,
-          encryption, and expiry logic can be read directly.
+          Lynky is open source under GPL v3. The
+          {" "}<Link className={inlineLink} to="/blog">engineering blog</Link>{" "}
+          follows a request through cleaning, traffic limits, encrypted storage, and redirects.
+          It also explains how passkeys and session checks protect Sysadmin.
         </p>
 
         <div

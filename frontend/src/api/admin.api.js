@@ -6,18 +6,23 @@
 import { apiAt } from "./client.api";
 
 const API_URL = import.meta.env.VITE_API_URL || "";
-const API_ROOT = API_URL.replace(/\/api\/v1\/?$/, "");
+const API_ROOT = import.meta.env.PROD ? "" : API_URL.replace(/\/api\/v1\/?$/, "");
 const adminRequest = apiAt(`${API_ROOT}/sysadmin/api`);
 const request = (path, options = {}) =>
   adminRequest(path, { credentials: "include", ...options });
 
 export const getAdminSession = () => request("/session");
 
-export const adminLogin = (username, password) =>
-  request("/login", {
-    method: "POST",
-    body: JSON.stringify({ username, password }),
-  });
+const adminPost = (path, data = {}, headers) => request(path, {
+  method: "POST", body: JSON.stringify(data), ...(headers ? { headers } : {}),
+});
+
+export const getSysadminAuthStatus = () => request("/auth/status");
+export const startSysadminSetup = (token) => adminPost("/auth/setup", { token });
+export const startSysadminRecovery = (code, turnstileToken) => adminPost("/auth/recovery", { code, turnstileToken });
+export const getPasskeyOptions = (flow) => adminPost(`/auth/${flow}/options`);
+export const verifyPasskey = (flow, challengeId, credential) => adminPost(`/auth/${flow}/verify`, { challengeId, credential });
+export const markAdminActivity = (csrfToken) => adminPost("/session/activity", {}, { "X-CSRF-Token": csrfToken });
 
 export const adminLogout = (csrfToken) =>
   request("/logout", {
@@ -25,13 +30,23 @@ export const adminLogout = (csrfToken) =>
     headers: { "X-CSRF-Token": csrfToken },
   });
 
-export const getAdminMetrics = () => request("/metrics");
+export const getAdminMetrics = (signal) => request("/metrics", { signal });
+export const getAdminDashboard = (signal) => request("/dashboard", { signal });
 
-export const getAdminErrors = (limit = 100) =>
-  request(`/errors?limit=${limit}`);
+export const refreshAdminMetrics = (csrfToken) => request("/metrics/refresh", {
+  method: "POST",
+  headers: { "X-CSRF-Token": csrfToken },
+  timeoutMs: 30_000,
+});
 
-export const getAdminBenchmarkReport = () =>
-  request("/benchmark-report");
+export const getAdminProviderUsage = (csrfToken, signal) => request("/metrics/providers", {
+  method: "POST",
+  headers: { "X-CSRF-Token": csrfToken },
+  signal,
+});
+
+export const getAdminMonthlyMetrics = (month, signal) =>
+  request(`/metrics/monthly?month=${encodeURIComponent(month)}`, { signal });
 
 export const getAdminApiKeys = () => request("/api-keys");
 

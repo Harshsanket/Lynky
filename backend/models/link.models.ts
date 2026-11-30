@@ -35,6 +35,13 @@ export interface ILink extends Document {
   expiresAt: Date;
 }
 
+const stringCodeHash = { $type: "string" } as const;
+
+// MongoDB needs the type predicate to use the partial codeHash index.
+export const linkCodeHashFilter = (codeHash: string) => ({
+  codeHash: { $eq: codeHash, ...stringCodeHash },
+});
+
 const linkSchema = new Schema<ILink>(
   {
     code: {
@@ -102,7 +109,7 @@ linkSchema.index(
   {
     name: "codeHash_1",
     unique: true,
-    partialFilterExpression: { codeHash: { $type: "string" } },
+    partialFilterExpression: { codeHash: stringCodeHash },
   }
 );
 

@@ -35,18 +35,18 @@ export default function BlocklistDecisionFigure() {
         <div className="bg-(--color-bg-alt) p-5 sm:p-6">
           <span
             className="text-[9px] uppercase tracking-[0.18em]"
-            style={{ ...mono, color: "var(--color-dirty)" }}
+            style={{ ...mono, color: "var(--color-ink)" }}
           >
-            fallback / sorted hashes
+            exact URL / collision table
           </span>
 
           <p className="mt-4 text-xs leading-relaxed" style={{ ...body, color: "var(--color-ink-soft)" }}>
-            sorted 64-bit hashes → binary search → collision check. The compiler
-            can emit this mode behind a flag if the MPHF build is unavailable.
+            exact URL keys sit in an in-memory set, while any hash collision in
+            the MPHF table resolves via an exact host-bucket check.
           </p>
 
           <p className="mt-3 text-[10px] leading-relaxed" style={{ ...mono, color: "var(--color-ink-soft)" }}>
-            exact URL keys stay in a separate set.
+            precompiled once during build for instant serverless cold starts.
           </p>
         </div>
       </div>

@@ -9,10 +9,11 @@ import {
 } from 'lucide-react';
 
 import { createShortUrl } from '../api/url.api';
+import { TURNSTILE_SITE_KEY } from '../lib/config';
+import { loadTurnstileScript } from '../lib/turnstile';
 import { validateUrlInput, MESSAGES } from '../lib/url-validation';
 
 const COOLDOWN_MS = 2000;
-
 const INVALID_URL_MESSAGE = MESSAGES.invalid;
 
 /* Pre-flight preference: no local helper; `validateUrlInput` mirrors the
@@ -35,11 +36,78 @@ function UrlCleaner() {
   const [copied, setCopied] = useState(false);
   const [loading, setLoading] = useState(false);
   const [cooldown, setCooldown] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [verification, setVerification] = useState('pending');
+  const [verificationAttempt, setVerificationAttempt] = useState(0);
 
   const cooldownTimer = useRef(null);
   const copyTimer = useRef(null);
   const pasteTimer = useRef(null);
   const inFlightRef = useRef(false);
+  const turnstileContainerRef = useRef(null);
+  const turnstileWidgetIdRef = useRef(null);
+
+  useEffect(() => {
+    if (!TURNSTILE_SITE_KEY || result) return undefined;
+
+    let cancelled = false;
+
+    loadTurnstileScript()
+      .then((turnstile) => {
+        if (
+          cancelled ||
+          !turnstile ||
+          !turnstileContainerRef.current ||
+          turnstileWidgetIdRef.current !== null
+        ) {
+          return;
+        }
+
+        turnstileWidgetIdRef.current = turnstile.render(
+          turnstileContainerRef.current,
+          {
+            sitekey: TURNSTILE_SITE_KEY,
+            action: 'shorten',
+            theme: 'light',
+            size: 'flexible',
+            'refresh-expired': 'manual',
+            callback: (token) => {
+              if (!cancelled) {
+                setTurnstileToken(token);
+                setVerification('ready');
+              }
+            },
+            'expired-callback': () => {
+              if (!cancelled) {
+                setTurnstileToken('');
+                setVerification('expired');
+              }
+            },
+            'error-callback': () => {
+              if (!cancelled) {
+                setTurnstileToken('');
+                setVerification('failed');
+              }
+              return true;
+            },
+          },
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setVerification('failed');
+      });
+
+    return () => {
+      cancelled = true;
+      if (
+        turnstileWidgetIdRef.current !== null &&
+        window.turnstile?.remove
+      ) {
+        window.turnstile.remove(turnstileWidgetIdRef.current);
+        turnstileWidgetIdRef.current = null;
+      }
+    };
+  }, [result, verificationAttempt]);
 
   useEffect(
     () => () => {
@@ -63,13 +131,27 @@ function UrlCleaner() {
   async function runShortener(value) {
     const url = value.trim();
 
-    if (!url || inFlightRef.current || cooldown || result) return;
+    if (cooldown) {
+      setError(true);
+      setErrorMessage('Please wait a moment before shortening another link.');
+      return;
+    }
+
+    if (!url || inFlightRef.current || result) return;
 
     const check = validateUrlInput(url);
 
     if (!check.valid) {
       setError(true);
       setErrorMessage(check.message);
+      return;
+    }
+
+    if (TURNSTILE_SITE_KEY && !turnstileToken) {
+      setError(true);
+      setErrorMessage(
+        'Please complete the verification check and try again.',
+      );
       return;
     }
 
@@ -80,7 +162,7 @@ function UrlCleaner() {
     setCopied(false);
 
     try {
-      const response = await createShortUrl(url);
+      const response = await createShortUrl(url, turnstileToken);
 
       setResult(response.data.shortUrl);
 
@@ -93,11 +175,24 @@ function UrlCleaner() {
       setErrorMessage(
         error?.data?.message || error?.message || 'Unable to shorten this URL.',
       );
+      if (error?.data?.code === 'turnstile_failed') {
+        setVerification('failed');
+      } else if (TURNSTILE_SITE_KEY) {
+        retryVerification({ clearError: false });
+      }
     } finally {
       inFlightRef.current = false;
       setLoading(false);
       triggerCooldown();
+      setTurnstileToken('');
     }
+  }
+
+  function retryVerification({ clearError = true } = {}) {
+    setTurnstileToken('');
+    setVerification('pending');
+    setVerificationAttempt((attempt) => attempt + 1);
+    if (clearError) setError(false);
   }
 
   function handleSubmit(e) {
@@ -141,6 +236,7 @@ function UrlCleaner() {
 
   function handleClear() {
     setInput('');
+    if (result) setVerification('pending');
     setResult(null);
     setError(false);
     setErrorMessage('');
@@ -317,6 +413,29 @@ function UrlCleaner() {
             )}
           </div>
         </form>
+
+        {TURNSTILE_SITE_KEY && !result && (
+          <div className="mt-3">
+            <div ref={turnstileContainerRef} />
+            {verification !== 'ready' && (
+              <p role="status" className="text-xs">
+                {verification === 'pending' && 'Waiting for verification…'}
+                {verification === 'expired' && 'Verification expired.'}
+                {verification === 'failed' && 'Verification failed.'}
+              </p>
+            )}
+            {(verification === 'expired' || verification === 'failed') && (
+              <button
+                type="button"
+                className="mt-1 text-xs underline"
+                disabled={loading}
+                onClick={() => retryVerification()}
+              >
+                Retry verification
+              </button>
+            )}
+          </div>
+        )}
 
         {error && (
           <p

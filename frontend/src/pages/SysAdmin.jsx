@@ -1,46 +1,35 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { startAuthentication } from "@simplewebauthn/browser";
 import {
-  adminLogin,
+  getPasskeyOptions,
+  markAdminActivity,
+  verifyPasskey,
   adminLogout,
   createApiKey,
   deleteApiKey,
   getAdminApiKeys,
-  getAdminBenchmarkReport,
-  getAdminErrors,
+  getAdminDashboard,
   getAdminMetrics,
   getAdminSession,
+  refreshAdminMetrics,
   resetApiKeyUsage,
   setApiKeyStatus,
 } from "../api/admin.api";
 import { buildApiKeyMailto } from "../lib/api-key-mail";
 import { SITE_URL } from "../lib/config";
+import MonthlyMetrics from "../components/MonthlyMetrics";
+import MetricsRefresh from "../components/MetricsRefresh";
+import BenchmarkTables from "../components/BenchmarkTables";
+import GuideLink from "../components/GuideLink";
+import SysadminPage from "../components/SysadminPage";
+import ProviderUsage from "../components/ProviderUsage";
 
-const cardClass =
-  "rounded-lg border border-border bg-bg-alt px-4 py-3";
+const cardClass = "border border-border bg-white px-4 py-3";
+const sectionClass = "flex min-w-0 flex-col gap-4 border-t border-border pt-8";
 
 const formatNumber = (value) =>
   typeof value === "number" && Number.isFinite(value)
     ? value.toLocaleString()
-    : "—";
-
-const formatBytes = (value) => {
-  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
-
-  const units = ["B", "KB", "MB", "GB"];
-  let size = value;
-  let unit = 0;
-
-  while (size >= 1024 && unit < units.length - 1) {
-    size /= 1024;
-    unit += 1;
-  }
-
-  return `${size.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
-};
-
-const formatMs = (value) =>
-  typeof value === "number" && Number.isFinite(value)
-    ? `${value.toFixed(2)} ms`
     : "—";
 
 const formatWhen = (value) =>
@@ -76,18 +65,6 @@ const Sparkline = ({ values, color = "var(--color-clean)" }) => {
   );
 };
 
-const LatencyRow = ({ label, entry }) => (
-  <tr className="border-t border-border">
-    <td className="px-3 py-2">{label}</td>
-    <td className="px-3 py-2 font-mono text-xs">{formatMs(entry?.p50)}</td>
-    <td className="px-3 py-2 font-mono text-xs">{formatMs(entry?.p90)}</td>
-    <td className="px-3 py-2 font-mono text-xs">{formatMs(entry?.p95)}</td>
-    <td className="px-3 py-2 font-mono text-xs">{formatMs(entry?.p99)}</td>
-    <td className="px-3 py-2 font-mono text-xs">{formatMs(entry?.p999)}</td>
-    <td className="px-3 py-2 font-mono text-xs">{formatMs(entry?.max)}</td>
-  </tr>
-);
-
 const MetricCard = ({ label, value, hint }) => (
   <div className={cardClass}>
     <p className="font-mono text-xs text-ink-soft">{label}</p>
@@ -98,14 +75,8 @@ const MetricCard = ({ label, value, hint }) => (
   </div>
 );
 
-const SysAdmin = () => {
-  const [session, setSession] = useState(null);
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
+const SysAdminDashboard = ({ session, onExpired, onLogout }) => {
   const [metrics, setMetrics] = useState(null);
-  const [errors, setErrors] = useState([]);
-  const [benchmarkReport, setBenchmarkReport] = useState(null);
-  const [benchmarkAvailable, setBenchmarkAvailable] = useState(false);
   const [apiKeys, setApiKeys] = useState([]);
   const [keysError, setKeysError] = useState("");
   const [keyLabel, setKeyLabel] = useState("");
@@ -113,114 +84,77 @@ const SysAdmin = () => {
   const [secretCopied, setSecretCopied] = useState(false);
   const [keyBusy, setKeyBusy] = useState(false);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
+  const metricsRequest = useRef(null);
 
-  const loadDashboard = useCallback(async () => {
-    const [metricsResponse, errorsResponse, reportResult, keysResult] =
-      await Promise.all([
-        getAdminMetrics(),
-        getAdminErrors(100),
-        getAdminBenchmarkReport()
-          .then((response) => ({
-            available: true,
-            data: response?.data ?? null,
-          }))
-          .catch(() => ({ available: false, data: null })),
-        getAdminApiKeys()
-          .then((response) => ({ available: true, data: response?.data ?? null }))
-          .catch(() => ({ available: false, data: null })),
-      ]);
-
-    setMetrics(metricsResponse?.data ?? null);
-    setErrors(Array.isArray(errorsResponse?.data) ? errorsResponse.data : []);
-    setBenchmarkAvailable(reportResult.available);
-    setBenchmarkReport(reportResult.data);
-    setApiKeys(
-      Array.isArray(keysResult.data?.keys) ? keysResult.data.keys : []
-    );
-    setKeysError(
-      keysResult.available ? "" : "Unable to load API keys."
-    );
+  const loadMetrics = useCallback(async (includeKeys = false) => {
+    metricsRequest.current?.abort();
+    const controller = new AbortController();
+    metricsRequest.current = controller;
+    try {
+      const { data } = await (includeKeys ? getAdminDashboard : getAdminMetrics)(controller.signal);
+      if (controller.signal.aborted) return;
+      if (includeKeys) {
+        if (data.metrics) setMetrics(data.metrics);
+        setError(data.metrics ? "" : "Metrics are unavailable.");
+        if (data.keys) setApiKeys(data.keys);
+        setKeysError(data.keys ? "" : "Unable to load API keys.");
+      } else {
+        setMetrics(data);
+        setError("");
+      }
+    } catch (failure) {
+      if (!controller.signal.aborted) throw failure;
+    } finally {
+      if (metricsRequest.current === controller) metricsRequest.current = null;
+    }
   }, []);
 
+  const loadKeys = useCallback(async () => {
+    const { data } = await getAdminApiKeys();
+    setApiKeys(Array.isArray(data?.keys) ? data.keys : []);
+    setKeysError("");
+  }, []);
+
+  const handleDashboardError = useCallback((failure) => {
+    if (failure.status === 401) onExpired();
+    else setError(failure.message);
+  }, [onExpired]);
+
+  const loadDashboard = useCallback(async () => {
+    if (document.visibilityState !== "visible") return;
+    await loadMetrics(true);
+  }, [loadMetrics]);
+
   useEffect(() => {
-    let cancelled = false;
-
-    getAdminSession()
-      .then((response) => {
-        if (cancelled) return;
-
-        const data = response?.data;
-
-        if (data?.authenticated) {
-          setSession(data);
-          loadDashboard().catch((dashboardError) => {
-            if (!cancelled) setError(dashboardError.message);
-          });
-          return;
-        }
-
-        setSession(null);
-      })
-      .catch((loadError) => {
-        if (!cancelled) setError(loadError.message);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+    let active = true;
+    const loadWhenVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      document.removeEventListener("visibilitychange", loadWhenVisible);
+      Promise.resolve().then(() => {
+        if (active) return loadDashboard();
+      }).catch((failure) => {
+        if (active) handleDashboardError(failure);
       });
-
-    return () => {
-      cancelled = true;
     };
-  }, [loadDashboard]);
+    document.addEventListener("visibilitychange", loadWhenVisible);
+    loadWhenVisible();
+    return () => {
+      active = false;
+      metricsRequest.current?.abort();
+      document.removeEventListener("visibilitychange", loadWhenVisible);
+    };
+  }, [handleDashboardError, loadDashboard]);
 
-  const handleLogin = async (event) => {
-    event.preventDefault();
+  const refreshScheduledMetrics = useCallback(() => {
+    void loadMetrics().catch(handleDashboardError);
+  }, [handleDashboardError, loadMetrics]);
+
+  const flushMetrics = async () => {
+    metricsRequest.current?.abort();
+    const { data } = await refreshAdminMetrics(session.csrfToken);
+    setMetrics(data.metrics);
     setError("");
-    setLoading(true);
-
-    let data;
-
-    try {
-      const response = await adminLogin(username, password);
-      data = response?.data;
-    } catch (loginError) {
-      setError(loginError.message);
-      setLoading(false);
-      return;
-    }
-
-    // Switch to the dashboard immediately. The session endpoint returns the
-    // same flag on refresh, and adding it here keeps the login response shape
-    // from leaving the form stuck on screen.
-    setSession({ ...(data ?? {}), authenticated: true });
-    setPassword("");
-    setLoading(false);
-
-    try {
-      await loadDashboard();
-    } catch (dashboardError) {
-      setError(dashboardError.message);
-    }
-  };
-
-  const handleLogout = async () => {
-    setError("");
-
-    try {
-      await adminLogout(session?.csrfToken ?? "");
-      setSession(null);
-      setMetrics(null);
-      setErrors([]);
-      setBenchmarkReport(null);
-      setBenchmarkAvailable(false);
-      setApiKeys([]);
-      setGeneratedSecret(null);
-      setSecretCopied(false);
-      setKeysError("");
-    } catch (logoutError) {
-      setError(logoutError.message);
-    }
+    return data;
   };
 
   const runKeyAction = async (action, fallback) => {
@@ -231,8 +165,12 @@ const SysAdmin = () => {
 
     try {
       await action();
-      await loadDashboard();
+      await loadKeys();
     } catch (actionError) {
+      if (actionError?.status === 401) {
+        onExpired();
+        return;
+      }
       setKeysError(
         actionError?.data?.message ||
           actionError?.message ||
@@ -276,8 +214,12 @@ const SysAdmin = () => {
       });
       setSecretCopied(false);
       setKeyLabel("");
-      await loadDashboard();
+      await loadKeys();
     } catch (generateError) {
+      if (generateError?.status === 401) {
+        onExpired();
+        return;
+      }
       setKeysError(
         generateError?.data?.message ||
           generateError?.message ||
@@ -336,410 +278,56 @@ const SysAdmin = () => {
       })
     : null;
 
-  if (loading && !session) {
-    return (
-      <main className="mx-auto flex w-full max-w-5xl flex-1 items-center justify-center px-6 py-16">
-        <p className="font-mono text-sm text-ink-soft">loading sysadmin…</p>
-      </main>
-    );
-  }
-
-  if (!session?.authenticated) {
-    return (
-      <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-6 px-6 py-16">
-        <div>
-          <span className="font-mono text-xs text-ink-soft">
-            restricted area
-          </span>
-          <h1 className="mt-2 font-display text-3xl">Sysadmin</h1>
-        </div>
-
-        <form onSubmit={handleLogin} className="flex flex-col gap-4">
-          <label className="flex flex-col gap-1.5">
-            <span className="font-mono text-xs text-ink-soft">username</span>
-            <input
-              value={username}
-              onChange={(event) => setUsername(event.target.value)}
-              autoComplete="username"
-              className="rounded-md border border-border bg-bg-alt px-3 py-2 font-mono text-sm outline-none focus:border-ink"
-            />
-          </label>
-
-          <label className="flex flex-col gap-1.5">
-            <span className="font-mono text-xs text-ink-soft">password</span>
-            <input
-              type="password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              autoComplete="current-password"
-              className="rounded-md border border-border bg-bg-alt px-3 py-2 font-mono text-sm outline-none focus:border-ink"
-            />
-          </label>
-
-          {error ? (
-            <p role="alert" className="text-sm text-dirty">
-              {error}
-            </p>
-          ) : null}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="rounded-md bg-ink px-4 py-2.5 text-sm font-medium text-bg-alt transition-opacity hover:opacity-90 disabled:opacity-60"
-          >
-            {loading ? "signing in…" : "sign in"}
-          </button>
-        </form>
-
-        <p className="text-center font-mono text-[10px] leading-relaxed text-ink-soft">
-          Sessions last 30 minutes after the last request, with an 8-hour
-          maximum.
-        </p>
-      </main>
-    );
-  }
-
   const stats = metrics?.stats ?? {};
   const cache = metrics?.cache ?? {};
+  const errors = metrics?.errors ?? [];
   const shortCodeExhausted = metrics?.shortCodeExhausted ?? 0;
   const latency = metrics?.latency ?? {
     create: {},
     redirect: {},
   };
-  const report = benchmarkReport;
-  const reportLatency = report?.latency ?? {};
-  const reportCollisions = report?.collisions ?? {};
-  const reportFailures = report?.failures ?? {};
-  const reportStorage = report?.storage ?? {};
-  const reportTelemetry = report?.telemetry ?? {};
-  const reportSecurity = report?.security ?? {};
-  const reportFailSafes = Array.isArray(report?.failSafes)
-    ? report.failSafes
-    : [];
   const metricsTelemetry = Array.isArray(metrics?.telemetry)
     ? metrics.telemetry
     : [];
-  const metricLagValues = metricsTelemetry.map(
-    (sample) => sample.eventLoopLagP99Ms ?? 0
-  );
-  const metricRssValues = metricsTelemetry.map((sample) => sample.rssMb ?? 0);
-  const reportTimeline = Array.isArray(reportTelemetry.timeline)
-    ? reportTelemetry.timeline
-    : [];
-  const lagTimeline = reportTimeline
-    .map((sample) => sample.health?.body?.telemetry?.eventLoopLagP99Ms)
-    .filter((value) => typeof value === "number");
-  const rssTimeline = reportTimeline
-    .map((sample) => sample.health?.body?.telemetry?.rssMb)
-    .filter((value) => typeof value === "number");
-  const latencyRows = [
-    ["create E2E", reportLatency.create],
-    ["redirect hot", reportLatency.redirectHot],
-    ["redirect cold", reportLatency.redirectCold],
-    ["algorithms", reportLatency.algorithms],
-    ["dedupe lookup", reportLatency.dedupe],
-    ["short-code generation", reportLatency.codegen],
-    ["insert", reportLatency.insert],
-    ["event-loop lag", reportLatency.eventLoopLag],
-  ];
+  const metricLagValues = metricsTelemetry.map((sample) => sample.eventLoopLagP99Ms).filter(Number.isFinite);
+  const metricRssValues = metricsTelemetry.map((sample) => sample.rssMb).filter(Number.isFinite);
 
   return (
-    <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-6 py-12">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <span className="font-mono text-xs text-ink-soft">
-            logged in {new Date(session.loggedInAt).toLocaleString()}
-          </span>
-          <h1 className="font-display text-3xl">Sysadmin dashboard</h1>
-          <p className="text-sm text-ink-soft">
-            last seen {new Date(session.lastSeenAt).toLocaleString()}
-          </p>
-          <p className="text-xs text-ink-soft">
-            30-minute idle timeout · 8-hour session cap
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={handleLogout}
-          className="rounded-md border border-border px-4 py-2 text-sm transition-colors hover:bg-bg-alt"
-        >
-          log out
-        </button>
-      </div>
+    <SysadminPage
+      title="Sysadmin dashboard"
+      wide
+      intro={<>
+        <p>Signed in {formatWhen(session.loggedInAt)} · Last seen {formatWhen(session.lastSeenAt)}</p>
+        <p className="mt-1 text-xs">15-minute idle timeout · 2-hour session limit</p>
+      </>}
+      action={<button
+        type="button"
+        onClick={onLogout}
+        className="border border-border bg-white px-4 py-2.5 text-sm font-medium hover:text-clean"
+      >
+        Sign out
+      </button>}
+    >
+      <ProviderUsage csrfToken={session.csrfToken} onExpired={onExpired} />
 
       {error ? (
-        <p role="alert" className="text-sm text-dirty">
-          {error}
-        </p>
-      ) : null}
-
-      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <MetricCard
-          label="total links created"
-          value={formatNumber(stats.totalLinks)}
-        />
-        <MetricCard
-          label="successful clicks"
-          value={formatNumber(stats.totalClicksSuccess)}
-        />
-        <MetricCard
-          label="short-link requests"
-          value={formatNumber(stats.totalClicksAttempts)}
-        />
-        <MetricCard
-          label="failed clicks"
-          value={formatNumber(stats.totalClicksFailed)}
-        />
-        <MetricCard
-          label="short-code exhaustion (24h)"
-          value={formatNumber(shortCodeExhausted)}
-          hint="real 503s after all attempts"
-        />
-        <MetricCard
-          label="link generation latency"
-          value={`${formatNumber(latency.create?.avgMs)} ms`}
-          hint={`min ${formatNumber(latency.create?.minMs)} / max ${formatNumber(latency.create?.maxMs)} ms`}
-        />
-        <MetricCard
-          label="redirect latency"
-          value={`${formatNumber(latency.redirect?.avgMs)} ms`}
-          hint={`min ${formatNumber(latency.redirect?.minMs)} / max ${formatNumber(latency.redirect?.maxMs)} ms`}
-        />
-        <MetricCard
-          label="cache hit / miss"
-          value={`${formatNumber(cache.cacheHit)} / ${formatNumber(cache.cacheMiss)}`}
-          hint="last 24h hourly rollups"
-        />
-      </section>
-
-      {benchmarkAvailable ? (
-        <section className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="font-display text-xl">Benchmark report</h2>
-          {report?.startedAt ? (
-            <span className="font-mono text-xs text-ink-soft">
-              {new Date(report.startedAt).toLocaleString()}
-            </span>
-          ) : null}
+        <div className="flex items-center gap-3 text-sm text-dirty">
+          <p role="alert">{error}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setError("");
+              void loadDashboard().catch(handleDashboardError);
+            }}
+            className="border border-border px-2 py-0.5 font-mono text-xs text-ink hover:bg-bg-alt"
+          >
+            retry
+          </button>
         </div>
-
-        {!report ? (
-          <p className="text-sm text-ink-soft">
-            No benchmark run recorded yet. Run the §21 load harness to populate
-            this section.
-          </p>
-        ) : (
-          <div className="flex flex-col gap-4">
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              <MetricCard
-                label="run"
-                value={report.status ?? "—"}
-                hint={`${report.runId ?? "—"} · ${formatNumber(report.durationSeconds)} s`}
-              />
-              <MetricCard
-                label="create success"
-                value={formatNumber(reportFailures.success)}
-                hint={`${formatNumber(reportFailures.attempted)} attempted · ${reportFailures.successRate ?? "—"}%`}
-              />
-              <MetricCard
-                label="link rows"
-                value={formatNumber(reportStorage.rows)}
-                hint={`expected ${formatNumber(reportStorage.expectedDistinct)}`}
-              />
-              <MetricCard
-                label="event-loop lag p99"
-                value={formatMs(reportLatency.eventLoopLag?.p99)}
-                hint={`peak RSS ${formatNumber(reportTelemetry.peakRssMb)} MB`}
-              />
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className={cardClass}>
-                <p className="font-mono text-xs text-ink-soft">
-                  event-loop lag p99
-                </p>
-                <Sparkline values={lagTimeline} color="var(--color-dirty)" />
-              </div>
-              <div className={cardClass}>
-                <p className="font-mono text-xs text-ink-soft">RSS</p>
-                <Sparkline values={rssTimeline} color="var(--color-clean)" />
-              </div>
-            </div>
-
-            <div className="overflow-x-auto rounded-lg border border-border">
-              <table className="w-full min-w-175 text-left text-sm">
-                <thead className="bg-bg-alt font-mono text-xs text-ink-soft">
-                  <tr>
-                    <th className="px-3 py-2">latency</th>
-                    <th className="px-3 py-2">p50</th>
-                    <th className="px-3 py-2">p90</th>
-                    <th className="px-3 py-2">p95</th>
-                    <th className="px-3 py-2">p99</th>
-                    <th className="px-3 py-2">p999</th>
-                    <th className="px-3 py-2">max</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {latencyRows.map(([label, entry]) => (
-                    <LatencyRow key={label} label={label} entry={entry} />
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div className={cardClass}>
-                <p className="font-mono text-xs text-ink-soft">
-                  code generation
-                </p>
-                <p className="mt-1 text-sm">
-                  {formatNumber(reportCollisions.codesGenerated)} codes ·{" "}
-                  {formatNumber(reportCollisions.retriedRequests)} retried
-                </p>
-                <p className="mt-1 text-xs text-ink-soft">
-                  mean {reportCollisions.meanRetries ?? "—"} · max{" "}
-                  {reportCollisions.maxRetries ?? "—"} · 503{" "}
-                  {formatNumber(reportCollisions.exhausted503)}
-                </p>
-              </div>
-
-              <div className={cardClass}>
-                <p className="font-mono text-xs text-ink-soft">storage</p>
-                <p className="mt-1 text-sm">
-                  {formatBytes(reportStorage.dataSizeBytes)} data ·{" "}
-                  {formatBytes(reportStorage.indexSizeBytes)} index
-                </p>
-                <p className="mt-1 text-xs text-ink-soft">
-                  {formatNumber(reportStorage.urlHashEntries)} urlHash ·{" "}
-                  {formatNumber(reportStorage.codeHashEntries)} codeHash
-                </p>
-              </div>
-
-              <div className={cardClass}>
-                <p className="font-mono text-xs text-ink-soft">
-                  failure classes
-                </p>
-                <p className="mt-1 text-sm">
-                  {formatNumber(reportFailures.classes?.["413"])} · 413 /{" "}
-                  {formatNumber(reportFailures.classes?.["400"])} · 400 /{" "}
-                  {formatNumber(reportFailures.classes?.["5xx"])} · 5xx
-                </p>
-                <p className="mt-1 text-xs text-ink-soft">
-                  {formatNumber(reportFailures.classes?.["429"])} · 429
-                </p>
-              </div>
-            </div>
-
-            <div className="overflow-x-auto rounded-lg border border-border">
-              <table className="w-full min-w-175 text-left text-sm">
-                <thead className="bg-bg-alt font-mono text-xs text-ink-soft">
-                  <tr>
-                    <th className="px-3 py-2">fail-safe</th>
-                    <th className="px-3 py-2">result</th>
-                    <th className="px-3 py-2">evidence</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {reportFailSafes.map((entry) => (
-                    <tr key={entry.name} className="border-t border-border">
-                      <td className="px-3 py-2 font-mono text-xs">
-                        {entry.name}
-                      </td>
-                      <td className="px-3 py-2">
-                        {entry.result === "pass" ? "pass" : entry.result}
-                      </td>
-                      <td className="px-3 py-2 text-xs text-ink-soft">
-                        {entry.evidence ?? "—"}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="rounded-lg border border-border p-4">
-              <p className="font-mono text-xs text-ink-soft">security</p>
-              <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">
-                <li>
-                  plaintext URLs in logs:{" "}
-                  {reportSecurity.plaintextUrlsInLogs ? "found" : "none found"}
-                </li>
-                <li>
-                  production masking:{" "}
-                  {reportSecurity.productionMasking ?? "—"}
-                </li>
-                <li>
-                  Redis ciphertext only:{" "}
-                  {reportSecurity.redisCiphertextOnly ? "yes" : "not verified"}
-                </li>
-                <li>
-                  sampled 201 decrypt roundtrip:{" "}
-                  {reportSecurity.decryptRoundtrip ? "pass" : "not verified"}
-                </li>
-                <li>
-                  unique index counts match rows:{" "}
-                  {reportSecurity.uniqueIndexCountsMatch ? "yes" : "not verified"}
-                </li>
-                <li>
-                  admin no-store / cookie flags:{" "}
-                  {reportSecurity.adminHeaders ?? "—"}
-                </li>
-              </ul>
-            </div>
-
-            {Array.isArray(report.notes) && report.notes.length > 0 ? (
-              <div className="rounded-lg border border-border p-4">
-                <p className="font-mono text-xs text-ink-soft">
-                  notes / follow-up
-                </p>
-                <ul className="mt-2 list-disc space-y-1 pl-5 text-sm">
-                  {report.notes.map((note, index) => (
-                    <li key={`${index}-${note.slice(0, 24)}`}>{note}</li>
-                  ))}
-                </ul>
-                {report.followUp?.negativeCacheFix ? (
-                  <p className="mt-2 text-sm">
-                    negative-cache fix:{" "}
-                    {report.followUp.negativeCacheFix.result} ·{" "}
-                    {report.followUp.negativeCacheFix.fix}
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        )}
-        </section>
       ) : null}
 
-      <section className="flex flex-col gap-3">
-        <h2 className="font-display text-xl">Runtime telemetry (24h)</h2>
-
-        {metricsTelemetry.length === 0 ? (
-          <p className="text-sm text-ink-soft">
-            No telemetry samples recorded. Run with `SERVER_STAGE_TIMINGS=1`.
-          </p>
-        ) : (
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className={cardClass}>
-              <p className="font-mono text-xs text-ink-soft">
-                event-loop lag p99
-              </p>
-              <Sparkline
-                values={metricLagValues}
-                color="var(--color-dirty)"
-              />
-            </div>
-            <div className={cardClass}>
-              <p className="font-mono text-xs text-ink-soft">RSS</p>
-              <Sparkline values={metricRssValues} color="var(--color-clean)" />
-            </div>
-          </div>
-        )}
-      </section>
-
-      <section className="flex flex-col gap-3">
-        <h2 className="font-display text-xl">API keys</h2>
+      <section className={sectionClass}>
+        <h2 className="font-display text-2xl">API keys</h2>
 
         {keysError ? (
           <p role="alert" className="text-sm text-dirty">
@@ -751,22 +339,22 @@ const SysAdmin = () => {
           onSubmit={handleGenerate}
           className="flex flex-wrap items-end gap-2"
         >
-          <label className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <label className="flex w-full min-w-0 max-w-56 flex-col gap-1.5">
             <span className="font-mono text-xs text-ink-soft">
-              key name (required)
+              Key name
             </span>
             <input
               value={keyLabel}
               maxLength={64}
               onChange={(event) => setKeyLabel(event.target.value)}
               placeholder="Key name (required)"
-              className="rounded-md border border-border bg-bg-alt px-3 py-2 text-sm outline-none focus:border-ink"
+              className="border border-border bg-white px-3 py-2 text-sm outline-none focus:border-ink"
             />
           </label>
           <button
             type="submit"
             disabled={keyBusy || !keyLabel.trim()}
-            className="rounded-md bg-ink px-4 py-2.5 text-sm font-medium text-bg-alt transition-opacity hover:opacity-90 disabled:opacity-60"
+            className="bg-ink px-4 py-2.5 text-sm font-medium text-bg-alt transition-opacity hover:opacity-90 disabled:opacity-60"
           >
             {keyBusy ? "working…" : "Generate key"}
           </button>
@@ -774,7 +362,7 @@ const SysAdmin = () => {
 
         {generatedSecret ? (
           <div
-            className="rounded-lg border p-4"
+            className="border p-4"
             style={{
               borderColor: "var(--color-clean)",
               backgroundColor: "var(--color-clean-soft)",
@@ -783,7 +371,7 @@ const SysAdmin = () => {
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="font-mono text-xs text-ink-soft">
-                  new key
+                  New API key
                 </p>
                 <code
                   className="mt-2 block break-all font-mono text-xs"
@@ -796,13 +384,13 @@ const SysAdmin = () => {
                 <button
                   type="button"
                   onClick={handleCopySecret}
-                  className="rounded-md border border-border px-3 py-1.5 text-xs transition-colors hover:bg-bg-alt"
+                  className="border border-border px-3 py-1.5 text-xs transition-colors hover:bg-bg-alt"
                 >
                   {secretCopied ? "copied" : "copy"}
                 </button>
                 <a
                   href={apiKeyMail?.href ?? ""}
-                  className="rounded-md border border-border px-3 py-1.5 text-xs transition-colors hover:bg-bg-alt"
+                  className="border border-border px-3 py-1.5 text-xs transition-colors hover:bg-bg-alt"
                 >
                   Send by mail
                 </a>
@@ -812,14 +400,14 @@ const SysAdmin = () => {
                     setGeneratedSecret(null);
                     setSecretCopied(false);
                   }}
-                  className="rounded-md border border-border px-3 py-1.5 text-xs transition-colors hover:bg-bg-alt"
+                  className="border border-border px-3 py-1.5 text-xs transition-colors hover:bg-bg-alt"
                 >
                   done
                 </button>
               </div>
             </div>
             <p className="mt-3 text-xs text-ink-soft">
-              You won't see this again — store or send it now.
+              Save this key now. Lynky shows it once.
             </p>
           </div>
         ) : null}
@@ -827,7 +415,7 @@ const SysAdmin = () => {
         {apiKeys.length === 0 ? (
           <p className="text-sm text-ink-soft">No API keys yet.</p>
         ) : (
-          <div className="max-h-64 overflow-x-auto overflow-y-auto rounded-lg border border-border">
+          <div className="max-h-64 overflow-auto border border-border bg-white">
             <table className="w-full min-w-[640px] text-left text-sm">
               <thead className="sticky top-0 z-10 font-mono text-xs text-ink-soft">
                 <tr>
@@ -881,7 +469,7 @@ const SysAdmin = () => {
                               type="button"
                               disabled={keyBusy}
                               onClick={() => handleResetUsage(key.id)}
-                              className="rounded-md border border-border px-2 py-1 text-xs transition-colors hover:bg-bg-alt disabled:opacity-60"
+                              className="border border-border px-2 py-1 text-xs transition-colors hover:bg-bg-alt disabled:opacity-60"
                             >
                               Reset usage
                             </button>
@@ -891,7 +479,7 @@ const SysAdmin = () => {
                               onClick={() =>
                                 handleSetStatus(key.id, "disabled")
                               }
-                              className="rounded-md border border-border px-2 py-1 text-xs transition-colors hover:bg-bg-alt disabled:opacity-60"
+                              className="border border-border px-2 py-1 text-xs transition-colors hover:bg-bg-alt disabled:opacity-60"
                             >
                               Disable
                             </button>
@@ -903,7 +491,7 @@ const SysAdmin = () => {
                             onClick={() =>
                               handleSetStatus(key.id, "active")
                             }
-                            className="rounded-md border border-border px-2 py-1 text-xs transition-colors hover:bg-bg-alt disabled:opacity-60"
+                            className="border border-border px-2 py-1 text-xs transition-colors hover:bg-bg-alt disabled:opacity-60"
                           >
                             Enable
                           </button>
@@ -912,7 +500,7 @@ const SysAdmin = () => {
                           type="button"
                           disabled={keyBusy}
                           onClick={() => handleDelete(key.id)}
-                          className="rounded-md border border-border px-2 py-1 text-xs transition-colors hover:bg-bg-alt disabled:opacity-60"
+                          className="border border-border px-2 py-1 text-xs transition-colors hover:bg-bg-alt disabled:opacity-60"
                         >
                           Delete
                         </button>
@@ -926,53 +514,313 @@ const SysAdmin = () => {
         )}
       </section>
 
-      <section className="flex flex-col gap-3">
-        <h2 className="font-display text-xl">Recent errors (90d)</h2>
+      {metrics && (
+        <MetricsRefresh
+          hourly={metrics.hourlyRefresh}
+          onRefresh={flushMetrics}
+          onScheduledRefresh={refreshScheduledMetrics}
+          onExpired={onExpired}
+        />
+      )}
+      <MonthlyMetrics current={metrics?.monthlyMetrics} onExpired={onExpired} />
+
+      <section className={sectionClass}>
+        <h2 className="font-display text-2xl">Traffic overview</h2>
+        {stats.metricsRolledUpAt && (
+          <p className="mb-3 text-sm text-ink-soft">
+            Last rollup {new Date(stats.metricsRolledUpAt).toLocaleString()}.
+          </p>
+        )}
+        {stats.metricsIncompleteMonths?.length > 0 && (
+          <p role="status" className="mb-3 text-sm text-ink-soft">
+            Some metrics are missing for {stats.metricsIncompleteMonths.join(", ")} (UTC).
+          </p>
+        )}
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <MetricCard
+            label="total links created"
+            value={formatNumber(stats.totalLinks)}
+          />
+          <MetricCard
+            label="successful clicks"
+            value={formatNumber(stats.totalClicksSuccess)}
+          />
+          <MetricCard
+            label="short-link requests"
+            value={formatNumber(stats.totalClicksAttempts)}
+          />
+          <MetricCard
+            label="failed clicks"
+            value={formatNumber(stats.totalClicksFailed)}
+          />
+          <MetricCard
+            label="short-code exhaustion (24h)"
+            value={formatNumber(shortCodeExhausted)}
+            hint="real 503s after all attempts"
+          />
+          <MetricCard
+            label="web and REST generation latency (24h)"
+            value={`${formatNumber(latency.create?.avgMs)} ms`}
+            hint={`min ${formatNumber(latency.create?.minMs)} / max ${formatNumber(latency.create?.maxMs)} ms`}
+          />
+          <MetricCard
+            label="redirect latency (24h)"
+            value={`${formatNumber(latency.redirect?.avgMs)} ms`}
+            hint={`min ${formatNumber(latency.redirect?.minMs)} / max ${formatNumber(latency.redirect?.maxMs)} ms`}
+          />
+          <MetricCard
+            label="cache hit / miss (24h)"
+            value={`${formatNumber(cache.cacheHit)} / ${formatNumber(cache.cacheMiss)}`}
+          />
+        </div>
+      </section>
+
+      <section className={sectionClass}>
+        <div>
+          <h2 className="font-display text-2xl">Runtime telemetry (24h)</h2>
+          <p className="mt-1 text-sm text-ink-soft">
+            Event-loop lag p99 is the delay that 99% of samples stayed at or below.
+            RSS shows the RAM in use by the Node.js process.
+          </p>
+        </div>
+        {metricsTelemetry.length === 0 ? (
+          <p className="text-sm text-ink-soft">Samples are collected during development benchmark runs.</p>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className={cardClass}>
+              <p className="font-mono text-xs text-ink-soft">Event-loop lag p99 (ms)</p>
+              <Sparkline values={metricLagValues} color="var(--color-dirty)" />
+            </div>
+            <div className={cardClass}>
+              <p className="font-mono text-xs text-ink-soft">Resident memory (MiB)</p>
+              <Sparkline values={metricRssValues} color="var(--color-clean)" />
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className={sectionClass}>
+        <div>
+          <h2 className="font-display text-2xl">Benchmark report</h2>
+          <p className="mt-1 text-sm text-ink-soft">
+            Historical production measurements from the engineering blog.
+            This run predates the current redirect verification.
+          </p>
+        </div>
+        <BenchmarkTables />
+        <GuideLink to="/blog#latency" label="Read the engineering benchmark">
+          See how the tests were run and what changed.
+        </GuideLink>
+      </section>
+
+      <section className={sectionClass}>
+        <h2 className="font-display text-2xl">Recent errors (90d)</h2>
 
         {errors.length === 0 ? (
           <p className="text-sm text-ink-soft">No errors recorded.</p>
         ) : (
-          <div className="max-h-48 overflow-x-auto overflow-y-auto rounded-lg border border-border">
-            <table className="w-full min-w-[640px] text-left text-sm">
-              <thead className="sticky top-0 z-10 font-mono text-xs text-ink-soft">
-                <tr>
-                  <th className="border-b border-[var(--color-border)] bg-[var(--color-bg-alt)] px-3 py-2">time</th>
-                  <th className="border-b border-[var(--color-border)] bg-[var(--color-bg-alt)] px-3 py-2">route</th>
-                  <th className="border-b border-[var(--color-border)] bg-[var(--color-bg-alt)] px-3 py-2">status</th>
-                  <th className="border-b border-[var(--color-border)] bg-[var(--color-bg-alt)] px-3 py-2">code</th>
-                  <th className="border-b border-[var(--color-border)] bg-[var(--color-bg-alt)] px-3 py-2">request</th>
-                </tr>
-              </thead>
-              <tbody>
-                {errors.map((entry) => (
-                  <tr
-                    key={`${entry._id ?? entry.at}-${entry.requestId ?? ""}`}
-                    className="border-t border-border"
-                  >
-                    <td className="whitespace-nowrap px-3 py-2 font-mono text-xs">
-                      {new Date(entry.at).toLocaleString()}
-                    </td>
-                    <td className="px-3 py-2 font-mono text-xs">
-                      {entry.route}
-                    </td>
-                    <td className="px-3 py-2 font-mono text-xs">
-                      {entry.status}
-                    </td>
-                    <td className="px-3 py-2 font-mono text-xs">
-                      {entry.errorCode ?? "—"}
-                    </td>
-                    <td className="px-3 py-2 font-mono text-xs">
-                      {entry.requestId ?? "—"}
-                    </td>
+          <div className="overflow-x-auto border border-border bg-white">
+            <div className="max-h-60 min-w-160 overflow-y-auto" aria-label="Recent errors" role="region" tabIndex={0}>
+              <table className="w-full whitespace-nowrap text-left text-sm">
+                <thead className="sticky top-0 z-10 font-mono text-xs text-ink-soft">
+                  <tr className="h-10">
+                    <th className="border-b border-[var(--color-border)] bg-[var(--color-bg-alt)] px-3 py-2">time</th>
+                    <th className="border-b border-[var(--color-border)] bg-[var(--color-bg-alt)] px-3 py-2">route</th>
+                    <th className="border-b border-[var(--color-border)] bg-[var(--color-bg-alt)] px-3 py-2">status</th>
+                    <th className="border-b border-[var(--color-border)] bg-[var(--color-bg-alt)] px-3 py-2">code</th>
+                    <th className="border-b border-[var(--color-border)] bg-[var(--color-bg-alt)] px-3 py-2">request</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {errors.map((entry) => (
+                    <tr
+                      key={`${entry._id ?? entry.at}-${entry.requestId ?? ""}`}
+                      className="h-10 border-t border-border"
+                    >
+                      <td className="whitespace-nowrap px-3 py-2 font-mono text-xs">
+                        {new Date(entry.at).toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-xs">
+                        {entry.route}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-xs">
+                        {entry.status}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-xs">
+                        {entry.errorCode ?? "—"}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-xs">
+                        {entry.requestId ?? "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </section>
-    </main>
+    </SysadminPage>
   );
 };
 
-export default SysAdmin;
+const withBrowserDeadline = (data) => ({
+  ...data,
+  browserDeadline: Date.now() + Math.max(0, Date.parse(data.expiresAt) - Date.parse(data.serverTime)),
+});
+
+export default function SysAdmin() {
+  const [session, setSession] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const pending = useRef(false);
+  const csrfToken = session?.csrfToken;
+  const deadline = session?.browserDeadline;
+
+  const lock = useCallback(() => {
+    setSession(null);
+    setError("Session ended. Sign in again.");
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    Promise.resolve().then(async () => {
+      if (!active) return;
+      const { data } = await getAdminSession();
+      if (active && data?.authenticated) setSession(withBrowserDeadline(data));
+    }).catch((failure) => {
+      if (active) setError(failure.message);
+    }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!deadline) return undefined;
+    const checkDeadline = () => { if (Date.now() >= deadline) lock(); };
+    const timeout = setTimeout(checkDeadline, Math.max(0, deadline - Date.now()));
+    document.addEventListener("visibilitychange", checkDeadline);
+    return () => {
+      clearTimeout(timeout);
+      document.removeEventListener("visibilitychange", checkDeadline);
+    };
+  }, [deadline, lock]);
+
+  useEffect(() => {
+    if (!csrfToken) return undefined;
+    let active = true;
+    let timer;
+    let checking = false;
+    let lastValidation = performance.now();
+    let lastCheck = lastValidation;
+    let lastActivity = 0;
+    const scheduleCheck = () => {
+      clearTimeout(timer);
+      if (!active || document.visibilityState !== "visible" || checking) return;
+      const nextCheck = Math.max(lastValidation, lastCheck) + 60_000;
+      timer = setTimeout(check, Math.max(0, nextCheck - performance.now()));
+    };
+    const refresh = async (request) => {
+      const startedAt = performance.now();
+      try {
+        const { data } = await request();
+        if (!active) return;
+        if (!data?.authenticated || data.csrfToken !== csrfToken) { lock(); return; }
+        lastValidation = Math.max(lastValidation, startedAt);
+        setSession((previous) => previous?.csrfToken === csrfToken && data.lastSeenAt >= previous.lastSeenAt
+          ? withBrowserDeadline(data) : previous);
+      } catch (failure) {
+        if (active && failure.status === 401) lock();
+      }
+    };
+    async function check() {
+      if (document.visibilityState !== "visible" || checking) return;
+      checking = true;
+      lastCheck = performance.now();
+      await refresh(getAdminSession);
+      checking = false;
+      scheduleCheck();
+    }
+    const visibilityChanged = () => {
+      if (document.visibilityState === "visible") void check();
+      else clearTimeout(timer);
+    };
+    const activity = () => {
+      const now = Date.now();
+      if (now - lastActivity < 15_000 || document.visibilityState !== "visible") return;
+      lastActivity = now;
+      void refresh(() => markAdminActivity(csrfToken)).then(scheduleCheck);
+    };
+    scheduleCheck();
+    document.addEventListener("visibilitychange", visibilityChanged);
+    document.addEventListener("pointerdown", activity);
+    document.addEventListener("keydown", activity);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      document.removeEventListener("pointerdown", activity);
+      document.removeEventListener("keydown", activity);
+    };
+  }, [csrfToken, lock]);
+
+  const signIn = async () => {
+    if (pending.current) return;
+    pending.current = true;
+    setError("");
+    setBusy(true);
+    try {
+      const { data } = await getPasskeyOptions("passkey");
+      const credential = await startAuthentication({ optionsJSON: data.options });
+      const verified = await verifyPasskey("passkey", data.challengeId, credential);
+      setSession(withBrowserDeadline(verified.data));
+    } catch (failure) {
+      setError(failure.name === "NotAllowedError" ? "Passkey sign-in was cancelled or timed out." : failure.message);
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  };
+
+  const signOut = async () => {
+    try {
+      await adminLogout(csrfToken);
+      setSession(null);
+      setError("");
+    } catch (failure) {
+      if (failure.status === 401) lock();
+      else setError(failure.message);
+    }
+  };
+
+  if (session?.authenticated) {
+    return <>
+      {error && <p role="alert" className="mx-auto pt-4 text-sm text-dirty">{error}</p>}
+      <SysAdminDashboard session={session} onExpired={lock} onLogout={signOut} />
+    </>;
+  }
+
+  return (
+    <SysadminPage title="Sysadmin" intro="Sign in to manage API keys and view Lynky’s operating metrics.">
+      <div className="grid max-w-xl gap-3 border-t border-border pt-8">
+        <div className="flex flex-col items-start gap-4 border border-border bg-white p-5 sm:p-6">
+          {error && <p role="alert" className="text-sm text-dirty">{error}</p>}
+          <button
+            type="button"
+            disabled={busy || loading}
+            onClick={signIn}
+            className="bg-ink px-4 py-2.5 text-sm font-medium text-bg-alt hover:opacity-90 disabled:opacity-60"
+          >
+            {loading ? "Checking session…" : busy ? "Waiting for passkey…" : "Sign in with passkey"}
+          </button>
+        </div>
+        <GuideLink to="/sysadmin/setup" label="Set up your first passkey">
+          Use a one-time token from the operator.
+        </GuideLink>
+        <GuideLink to="/sysadmin/recover" label="Can’t sign in?">
+          Use your backup code to replace the passkey.
+        </GuideLink>
+      </div>
+    </SysadminPage>
+  );
+}

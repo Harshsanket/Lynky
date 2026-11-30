@@ -1,5 +1,5 @@
 /**
- * Module-level status/stats cache shared by ServerStatus and LinkCounter.
+ * Module-level cache for the public status and link count.
  *
  * A home visit should make at most one `/status` request; StrictMode remounts,
  * refresh events, and sibling components share the in-flight promise and the

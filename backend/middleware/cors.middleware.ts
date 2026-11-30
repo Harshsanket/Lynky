@@ -28,6 +28,8 @@ export const corsMiddleware = cors({
   allowedHeaders: [
     "Content-Type",
     "Authorization",
+    "Accept",
+    "Mcp-Session-Id",
     "X-Request-Id",
     "X-CSRF-Token",
   ],

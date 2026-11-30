@@ -57,40 +57,41 @@ const decodeVariants = (value: string): string[] => {
   return variants;
 };
 
-const dedupeParams = (url: URL): void => {
-  const seen = new Set<string>();
-  const entries: Array<[string, string]> = [];
-
-  for (const [key, value] of url.searchParams) {
-    const pair = JSON.stringify([key, value]);
-
-    if (!seen.has(pair)) {
-      seen.add(pair);
-      entries.push([key, value]);
-    }
-  }
-
-  url.search = "";
-
-  for (const [key, value] of entries) {
-    url.searchParams.append(key, value);
-  }
+const queryFields = (url: string): string[] => {
+  const beforeFragment = url.split("#", 1)[0]!;
+  const queryStart = beforeFragment.indexOf("?");
+  return queryStart === -1 || queryStart === beforeFragment.length - 1
+    ? []
+    : beforeFragment.slice(queryStart + 1).split("&");
 };
 
-const normalizePorts = (url: URL): void => {
-  if (
-    (url.protocol === "http:" && url.port === "80") ||
-    (url.protocol === "https:" && url.port === "443")
-  ) {
-    url.port = "";
-  }
+const filterQuery = (
+  fields: string[],
+  shouldRemove: (key: string, value: string) => boolean
+): string[] => fields.filter((raw) => {
+  // The sentinel preserves the literal leading '?' of a query field.
+  const pair = [...new URLSearchParams(`&${raw}`)][0];
+  return !pair || !shouldRemove(...pair);
+});
+
+const serialize = (url: URL, fields: string[]): string => {
+  const base = url.href.split(/[?#]/, 1)[0]!;
+  return `${base}${fields.length ? `?${fields.join("&")}` : ""}${url.hash}`;
+};
+
+const isSigned = (params: URLSearchParams): boolean => {
+  const names = new Set([...params.keys()].map((key) => key.toLowerCase()));
+  return names.has("x-amz-signature") || names.has("x-goog-signature") ||
+    (names.has("signature") && names.has("key-pair-id")) ||
+    (names.has("signature") && (names.has("awsaccesskeyid") || names.has("googleaccessid"))) ||
+    (names.has("sig") && (names.has("sv") || names.has("se")));
 };
 
 /**
  * Compiled-engine equivalent of the legacy `cleanUrl` pipeline.
  *
  * Stage order is deliberately identical: wrapper unwrap, provider rules,
- * raw rules, tracker groups, allowlist overlay, dedupe, fragment cleanup.
+ * raw rules, tracker groups, allowlist overlay, fragment cleanup.
  * No engine mutates another engine's data.
  */
 export class CleanerOrchestrator {
@@ -214,12 +215,10 @@ export class CleanerOrchestrator {
       return null;
     }
 
-    for (const key of url.searchParams.keys()) {
+    for (const [key, value] of url.searchParams) {
       if (!this.genericUnwrapParameters.has(key.toLowerCase())) {
         continue;
       }
-
-      const value = url.searchParams.get(key);
 
       if (value && isHttpUrl(value)) {
         return value;
@@ -269,11 +268,16 @@ export class CleanerOrchestrator {
       throw new PublicError("Invalid URL");
     }
 
+    if (isSigned(url.searchParams)) {
+      return originalUrlString;
+    }
+
     if (url.hostname.endsWith(".")) {
       url.hostname = url.hostname.slice(0, -1);
     }
 
-    const normalizedUrlString = url.toString();
+    let fields = queryFields(originalUrlString);
+    const normalizedUrlString = serialize(url, fields);
     const trackerContext = this.trackers.prepare(
       normalizedUrlString,
       url.hostname
@@ -325,38 +329,20 @@ export class CleanerOrchestrator {
       }
 
       if (provider.artifact.completeProvider) {
-        for (const key of [...url.searchParams.keys()]) {
-          if (!protectAll && !allowlist.has(key)) {
-            url.searchParams.delete(key);
-          }
-        }
+        fields = filterQuery(fields, (key) => !protectAll && !allowlist.has(key));
       } else {
-        for (const [key, value] of [...url.searchParams.entries()]) {
-          if (protectAll || allowlist.has(key)) {
-            continue;
-          }
-
-          if (
-            provider.rules.matches(key) ||
-            provider.pairRules.matches(key, value)
-          ) {
-            url.searchParams.delete(key);
-          }
-        }
+        fields = filterQuery(fields, (key, value) =>
+          !protectAll && !allowlist.has(key) &&
+          (provider.rules.matches(key) || provider.pairRules.matches(key, value))
+        );
       }
 
-      for (const key of [...url.searchParams.keys()]) {
-        if (protectAll || allowlist.has(key)) {
-          continue;
-        }
-
-        if (provider.referralMarketing.matches(key)) {
-          url.searchParams.delete(key);
-        }
-      }
+      fields = filterQuery(fields, (key) =>
+        !protectAll && !allowlist.has(key) && provider.referralMarketing.matches(key)
+      );
 
       if (provider.rawRules.length > 0) {
-        let cleanedUrlString = url.toString();
+        let cleanedUrlString = serialize(url, fields);
 
         for (const rawRule of provider.rawRules) {
           cleanedUrlString = cleanedUrlString.replace(rawRule, "");
@@ -364,29 +350,16 @@ export class CleanerOrchestrator {
 
         try {
           url = new URL(cleanedUrlString);
+          fields = queryFields(cleanedUrlString);
         } catch {
           throw new PublicError(MESSAGES.invalid);
         }
       }
     }
 
-    for (const [key, value] of [...url.searchParams.entries()]) {
-      if (protectAll || allowlist.has(key)) {
-        continue;
-      }
-
-      if (this.isTrackingKey(key, value, trackerContext)) {
-        url.searchParams.delete(key);
-      }
-    }
-
-    dedupeParams(url);
-
-    for (const key of [...url.searchParams.keys()]) {
-      if (key === "") {
-        url.searchParams.delete(key);
-      }
-    }
+    fields = filterQuery(fields, (key, value) =>
+      !protectAll && !allowlist.has(key) && this.isTrackingKey(key, value, trackerContext)
+    );
 
     if (
       this.policy.removeJunkFragments &&
@@ -396,18 +369,6 @@ export class CleanerOrchestrator {
       url.hash = "";
     }
 
-    normalizePorts(url);
-
-    let result = url.toString();
-
-    if (result.endsWith("#")) {
-      result = result.slice(0, -1);
-    }
-
-    if (result.endsWith("?")) {
-      result = result.slice(0, -1);
-    }
-
-    return result;
+    return serialize(url, fields);
   }
 }

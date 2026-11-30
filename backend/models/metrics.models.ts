@@ -103,8 +103,19 @@ const dailySchema = new Schema<IMetricRollup>(
 
 dailySchema.index({ windowStart: 1, route: 1 }, { unique: true });
 
-const monthlySchema = new Schema<IMetricRollup>(
-  metricFields,
+export interface IMonthlyMetricRollup extends IMetricRollup {
+  encryptedMetrics?: string;
+  revision?: number;
+  updatedAt?: Date;
+}
+
+const monthlySchema = new Schema<IMonthlyMetricRollup>(
+  {
+    // The numeric fields allow updates to unset legacy plaintext documents.
+    ...metricFields,
+    encryptedMetrics: String,
+    revision: Number,
+  },
   metricOptions
 );
 
@@ -119,8 +130,8 @@ export const MetricsHour: mongoose.Model<IMetricRollup> =
 export const MetricsDaily: mongoose.Model<IMetricRollup> =
   (mongoose.models.MetricsDaily as mongoose.Model<IMetricRollup>) ??
   mongoose.model<IMetricRollup>("MetricsDaily", dailySchema);
-export const MetricsMonthly: mongoose.Model<IMetricRollup> =
-  (mongoose.models.MetricsMonthly as mongoose.Model<IMetricRollup>) ??
+export const MetricsMonthly: mongoose.Model<IMonthlyMetricRollup> =
+  (mongoose.models.MetricsMonthly as mongoose.Model<IMonthlyMetricRollup>) ??
   mongoose.model<IMetricRollup>("MetricsMonthly", monthlySchema);
 
 export interface IErrorLog extends Document {

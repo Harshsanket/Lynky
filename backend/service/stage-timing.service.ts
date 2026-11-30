@@ -9,6 +9,8 @@ import { env } from "../src/config/env.js";
  * production path has no extra timers.
  */
 export interface StageTimings {
+  validationMs: number;
+  cleaningMs: number;
   algorithmsMs: number;
   dedupeMs: number;
   codegenMs: number;
@@ -18,14 +20,18 @@ export interface StageTimings {
 }
 
 type TimingKey =
+  | "validationMs"
+  | "cleaningMs"
   | "algorithmsMs"
   | "dedupeMs"
   | "codegenMs"
   | "insertMs";
 
 export const createStageTimings = (): StageTimings | null =>
-  env.SERVER_STAGE_TIMINGS
+  env.SERVER_STAGE_TIMINGS || env.TEMP_METRICS_ENABLED
     ? {
+        validationMs: 0,
+        cleaningMs: 0,
         algorithmsMs: 0,
         dedupeMs: 0,
         codegenMs: 0,

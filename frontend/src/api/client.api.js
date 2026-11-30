@@ -25,13 +25,14 @@ export class ApiError extends Error {
  * the parsed JSON body. Throws an `ApiError` when the response is not OK.
  */
 const request = async (baseUrl, endpoint, options = {}) => {
+  const { timeoutMs = REQUEST_TIMEOUT_MS, ...fetchOptions } = options;
   const controller = new AbortController();
   let timedOut = false;
 
   const timeout = setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, REQUEST_TIMEOUT_MS);
+  }, timeoutMs);
 
   const abortFromCaller = () => controller.abort();
 
@@ -54,7 +55,7 @@ const request = async (baseUrl, endpoint, options = {}) => {
 
   try {
     const response = await fetch(`${baseUrl}${endpoint}`, {
-      ...options,
+      ...fetchOptions,
       headers,
       signal: controller.signal,
     });

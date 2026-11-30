@@ -2,6 +2,7 @@ import { monitorEventLoopDelay } from "node:perf_hooks";
 import { env } from "../src/config/env.js";
 import { MetricsMinute } from "../models/metrics.models.js";
 import { logWarn } from "./logger.js";
+import { recordMonthlyMetrics } from "./monthly-metrics.service.js";
 
 /**
  * Development-only process telemetry for the §21 load runs.
@@ -75,21 +76,23 @@ export const recordTelemetrySample = async (): Promise<void> => {
   );
 
   try {
+    const peaks = {
+      eventLoopLagP99Ms: sample.eventLoopLagP99Ms,
+      eventLoopLagMaxMs: sample.eventLoopLagMaxMs,
+      rssMb: sample.rssMb,
+      heapUsedMb: sample.heapUsedMb,
+    };
     await MetricsMinute.findOneAndUpdate(
       { windowStart, route: "__telemetry__" },
       {
-        $set: {
-          eventLoopLagP99Ms: sample.eventLoopLagP99Ms,
-          eventLoopLagMaxMs: sample.eventLoopLagMaxMs,
-          rssMb: sample.rssMb,
-          heapUsedMb: sample.heapUsedMb,
-        },
+        $set: peaks,
         $setOnInsert: {
           expireAt: new Date(Date.now() + TELEMETRY_TTL_MS),
         },
       },
       { upsert: true }
     );
+    await recordMonthlyMetrics(windowStart, "__telemetry__", peaks);
   } catch (error) {
     logWarn("telemetry_write_failed", {
       errorCode: "telemetry_write_failed",

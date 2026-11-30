@@ -13,14 +13,16 @@
     "start": "node dist/src/server.js",
     "provision:keys": "tsx scripts/provision-api-keys.ts",
     "metrics:cleanup": "tsx scripts/cleanup-metrics-keys.ts",
-    "admin:hash-password": "tsx scripts/hash-admin-password.ts",
     "blocklists:fetch": "node scripts/fetch-blocklists.mjs",
     "trackers:fetch": "node scripts/fetch-trackers.mjs",
     "config:validate": "tsx scripts/config/validate.ts",
     "config:compile": "tsx scripts/config/compile.ts",
-    "bench:load": "tsx bench/load-10m.mjs"
+    "bench:load": "tsx bench/load-10m.mjs",
+    "sysadmin:setup": "tsx scripts/setup-sysadmin.ts"
   },
   "dependencies": {
+    "@simplewebauthn/server": "14.1.0",
+    "@upstash/qstash": "^2.13.0",
     "@upstash/redis": "^1.41.0",
     "@vercel/functions": "^3.10.6",
     "cookie-parser": "^1.4.7",
@@ -38,6 +40,7 @@
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.6",
+    "ioredis": "5.8.2",
     "mongodb": "~7.8.0",
     "tsx": "^4.23.12",
     "typescript": "^7.0.2",

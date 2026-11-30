@@ -49,12 +49,10 @@ const hashString = (lo: number, hi: number): string =>
 
 export class BlocklistEngine {
   readonly header: BlocklistHeader;
-  private readonly indexKind: "mphf" | "sorted";
   private readonly seed: number;
   private readonly tableSize: number;
   private readonly displacements: Int32Array;
   private readonly verification: Uint32Array;
-  private readonly sortedHashes: Uint32Array;
   private readonly collisions: Map<string, Set<string>>;
   private readonly urls: Set<string>;
   private status: BlocklistStatus = "ok";
@@ -65,18 +63,15 @@ export class BlocklistEngine {
     buffers: {
       displacements?: Int32Array;
       verification?: Uint32Array;
-      sortedHashes?: Uint32Array;
       collisions: CollisionEntry[];
       urls: string[];
     }
   ) {
     this.header = header;
-    this.indexKind = header.indexKind;
     this.seed = header.seed;
     this.tableSize = header.tableSize;
     this.displacements = buffers.displacements ?? new Int32Array(0);
     this.verification = buffers.verification ?? new Uint32Array(0);
-    this.sortedHashes = buffers.sortedHashes ?? new Uint32Array(0);
     this.collisions = new Map(
       buffers.collisions.map((entry) => [
         entry.hash,
@@ -165,38 +160,6 @@ export class BlocklistEngine {
     return this.checkCollision(hashString(hash.lo, hash.hi), key);
   }
 
-  private lookupSorted(hash: {
-    lo: number;
-    hi: number;
-  }, key: string): boolean {
-    let low = 0;
-    let high = this.tableSize - 1;
-
-    while (low <= high) {
-      const middle = (low + high) >>> 1;
-      const middleHi = this.sortedHashes[middle * 2 + 1]!;
-      const middleLo = this.sortedHashes[middle * 2]!;
-
-      if (hash.hi === middleHi && hash.lo === middleLo) {
-        return this.checkCollision(
-          hashString(hash.lo, hash.hi),
-          key
-        );
-      }
-
-      if (
-        hash.hi < middleHi ||
-        (hash.hi === middleHi && hash.lo < middleLo)
-      ) {
-        high = middle - 1;
-      } else {
-        low = middle + 1;
-      }
-    }
-
-    return false;
-  }
-
   private isBlockedHost(hostname: string): boolean {
     const host = hostname
       .toLowerCase()
@@ -216,12 +179,8 @@ export class BlocklistEngine {
     for (let index = 0; index < labels.length; index++) {
       const candidate = labels.slice(index).join(".");
       const hash = hashKey(candidate, this.seed);
-      const matched =
-        this.indexKind === "mphf"
-          ? this.lookupMphf(hash, candidate)
-          : this.lookupSorted(hash, candidate);
 
-      if (matched) {
+      if (this.lookupMphf(hash, candidate)) {
         return true;
       }
     }
@@ -330,8 +289,7 @@ const assertHeader = (value: unknown): BlocklistHeader => {
   const candidate = value as Record<string, unknown>;
 
   if (
-    (candidate.indexKind !== "mphf" &&
-      candidate.indexKind !== "sorted") ||
+    candidate.indexKind !== "mphf" ||
     !Number.isInteger(candidate.seed) ||
     !Number.isInteger(candidate.bucketCount) ||
     !Number.isInteger(candidate.tableSize) ||
@@ -356,11 +314,7 @@ const assertHeader = (value: unknown): BlocklistHeader => {
     throw new BlocklistLoadError("blocklist header exceeds safe bounds");
   }
 
-  if (
-    header.indexKind === "mphf" &&
-    header.tableSize !== 0 &&
-    header.bucketCount === 0
-  ) {
+  if (header.tableSize !== 0 && header.bucketCount === 0) {
     throw new BlocklistLoadError("MPHF header has no buckets");
   }
 
@@ -416,60 +370,36 @@ const parseBlocklistFile = (filePath: string): BlocklistEngine => {
       );
     }
 
-    let displacements: Int32Array | undefined;
-    let verification: Uint32Array | undefined;
-    let sortedHashes: Uint32Array | undefined;
+    const displacementBytes = header.bucketCount * 4;
+    const verificationBytes = header.tableSize * 8;
 
-    if (header.indexKind === "mphf") {
-      const displacementBytes = header.bucketCount * 4;
-      const verificationBytes = header.tableSize * 8;
-
-      if (offset + displacementBytes + verificationBytes > fileSize) {
-        throw new BlocklistLoadError("truncated MPHF arrays");
-      }
-
-      displacements = new Int32Array(header.bucketCount);
-      readExact(
-        fd,
-        new Uint8Array(
-          displacements.buffer,
-          displacements.byteOffset,
-          displacements.byteLength
-        ),
-        offset
-      );
-      offset += displacementBytes;
-
-      verification = new Uint32Array(header.tableSize * 2);
-      readExact(
-        fd,
-        new Uint8Array(
-          verification.buffer,
-          verification.byteOffset,
-          verification.byteLength
-        ),
-        offset
-      );
-      offset += verificationBytes;
-    } else {
-      const hashBytes = header.tableSize * 8;
-
-      if (offset + hashBytes > fileSize) {
-        throw new BlocklistLoadError("truncated sorted hash array");
-      }
-
-      sortedHashes = new Uint32Array(header.tableSize * 2);
-      readExact(
-        fd,
-        new Uint8Array(
-          sortedHashes.buffer,
-          sortedHashes.byteOffset,
-          sortedHashes.byteLength
-        ),
-        offset
-      );
-      offset += hashBytes;
+    if (offset + displacementBytes + verificationBytes > fileSize) {
+      throw new BlocklistLoadError("truncated MPHF arrays");
     }
+
+    const displacements = new Int32Array(header.bucketCount);
+    readExact(
+      fd,
+      new Uint8Array(
+        displacements.buffer,
+        displacements.byteOffset,
+        displacements.byteLength
+      ),
+      offset
+    );
+    offset += displacementBytes;
+
+    const verification = new Uint32Array(header.tableSize * 2);
+    readExact(
+      fd,
+      new Uint8Array(
+        verification.buffer,
+        verification.byteOffset,
+        verification.byteLength
+      ),
+      offset
+    );
+    offset += verificationBytes;
 
     const collisionsPayload = readPayload(fd, fileSize, offset);
     offset = collisionsPayload.offset;
@@ -505,24 +435,15 @@ const parseBlocklistFile = (filePath: string): BlocklistEngine => {
     }
 
     if (
-      header.indexKind === "mphf" &&
-      (displacements?.length !== header.bucketCount ||
-        verification?.length !== header.tableSize * 2)
+      displacements.length !== header.bucketCount ||
+      verification.length !== header.tableSize * 2
     ) {
       throw new BlocklistLoadError("MPHF array lengths do not match header");
     }
 
-    if (
-      header.indexKind === "sorted" &&
-      sortedHashes?.length !== header.tableSize * 2
-    ) {
-      throw new BlocklistLoadError("sorted array length does not match header");
-    }
-
     return new BlocklistEngine(header, {
-      ...(displacements ? { displacements } : {}),
-      ...(verification ? { verification } : {}),
-      ...(sortedHashes ? { sortedHashes } : {}),
+      displacements,
+      verification,
       collisions,
       urls,
     });

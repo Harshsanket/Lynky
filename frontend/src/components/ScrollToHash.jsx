@@ -9,7 +9,7 @@ import { useEffect } from "react";
 import { useLocation } from "react-router";
 
 export default function ScrollToHash() {
-  const { hash } = useLocation();
+  const { hash, pathname } = useLocation();
 
   useEffect(() => {
     if (!hash) return;
@@ -24,13 +24,14 @@ export default function ScrollToHash() {
       // Malformed percent-encoding (e.g. `#%`) should not crash the app.
     }
 
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       document.getElementById(id)?.scrollIntoView({
         behavior: "smooth",
         block: "start",
       });
     });
-  }, [hash]);
+    return () => cancelAnimationFrame(frame);
+  }, [hash, pathname]);
 
   return null;
 }

@@ -35,12 +35,6 @@ if (out) {
   options.outDir = path.resolve(out);
 }
 
-const indexKind = readFlag("--index");
-
-if (indexKind === "mphf" || indexKind === "sorted") {
-  options.indexKind = indexKind;
-}
-
 try {
   const result = compileConfig(options);
 

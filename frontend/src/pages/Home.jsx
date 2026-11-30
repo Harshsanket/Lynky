@@ -1,9 +1,13 @@
-import ServerStatus from '../components/ServerStatus';
 import UrlCleaner from '../components/CleanLink';
 import Feature from '../components/Feature';
 import LinkCounter from '../components/LinkCounter';
 import { CircleArrowOutUpRightIcon } from 'lucide-react';
 import { Link } from 'react-router';
+
+const HERO_PILLS = [
+  { to: '/iphone-shortcut', label: 'iPhone Shortcut' },
+  { to: '/mcp', label: 'use with agent' },
+];
 
 /**
  * Home — hero + interactive URL cleaner + feature blurbs.
@@ -19,21 +23,22 @@ export default function Home() {
         <main className="flex flex-1 flex-col justify-center gap-10 py-12">
           <div className="flex flex-col gap-5">
             <div className="flex flex-wrap items-center gap-2">
-              <ServerStatus />
               <LinkCounter />
-              <Link to="/blog#ios-shortcut">
-                <span
-                  className="flex w-fit items-center gap-2 rounded-full border px-3 py-1 text-xs"
-                  style={{
-                    borderColor: 'var(--color-border)',
-                    color: 'var(--color-ink-soft)',
-                    fontFamily: 'var(--font-mono)',
-                  }}
-                >
-                  iPhone Shortcut
-                  <CircleArrowOutUpRightIcon className='h-3 w-3'/>
-                </span>
-              </Link>
+              {HERO_PILLS.map(({ to, label }) => (
+                <Link key={to} to={to}>
+                  <span
+                    className="flex w-fit items-center gap-2 rounded-full border px-3 py-1 text-xs"
+                    style={{
+                      borderColor: 'var(--color-border)',
+                      color: 'var(--color-ink-soft)',
+                      fontFamily: 'var(--font-mono)',
+                    }}
+                  >
+                    {label}
+                    <CircleArrowOutUpRightIcon className="h-3 w-3" />
+                  </span>
+                </Link>
+              ))}
             </div>
             <h1
               className="text-4xl leading-[1.1] sm:text-5xl"
@@ -65,8 +70,8 @@ export default function Home() {
           >
             <Feature
               mark="01 / strip"
-              title="Trackers, gone"
-              body="utm_source, fbclid, gclid, and the rest get removed before your link goes anywhere."
+              title="Screened and cleaned"
+              body="Lynky checks destinations against 1.1M+ listed domains. It uses 7,000+ rules to clean your link and remove known trackers."
             />
 
             <Feature
@@ -77,8 +82,8 @@ export default function Home() {
 
             <Feature
               mark="03 / forget"
-              title="No cookies, no click tracking"
-              body="Lynky doesn't track clicks. It cleans the link, automatically deletes it at expiry, and gets out of the way."
+              title="No cookies, no personal tracking"
+              body="Lynky sets no tracking cookies and records no per-user click history. It cleans the link, deletes it at expiry, and gets out of the way."
             />
           </div>
         </main>

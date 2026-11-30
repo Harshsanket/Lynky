@@ -2,6 +2,7 @@
  * App shell: header, page content (Outlet) and footer.
  */
 
+import { Suspense } from "react";
 import { Outlet } from "react-router";
 import Header from "./Header";
 import Footer from "./Footer";
@@ -11,10 +12,12 @@ const Layout = () => {
   return (
     <div className="flex min-h-screen flex-col">
       <Header />
-      <ScrollToHash />
-      <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-8 sm:px-8">
-        <Outlet />
-      </main>
+      <div className="flex flex-1 flex-col">
+        <Suspense fallback={<p role="status" className="mx-auto p-6 text-sm text-ink-soft">Loading page…</p>}>
+          <Outlet />
+          <ScrollToHash />
+        </Suspense>
+      </div>
       <Footer />
     </div>
   );

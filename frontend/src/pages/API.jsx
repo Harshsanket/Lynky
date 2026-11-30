@@ -1,21 +1,40 @@
-/**
- * API — "Clean and shorten a link with one request."
- *
- * Documentation page; reusable blocks (code frame, detail rows, access
- * panel) live in `src/components/api/`.
- */
-
-import { NavLink } from "react-router";
 import { mono, body, display } from "../lib/theme";
+import { SITE_URL, SHORT_URL } from "../lib/config";
 import Section from "../components/Section";
+import GuideLink from "../components/GuideLink";
 import CodeFrame from "../components/api/CodeFrame";
 import DetailRow from "../components/api/DetailRow";
 import AccessPanel from "../components/api/AccessPanel";
 
-const API = () => {
+const apiBase = new URL("/api/v1", SITE_URL).href;
+
+const shortenRequest = [
+  `curl --request POST "${apiBase}/api/urls" \\`,
+  '  --header "Authorization: Bearer $LYNKY_API_KEY" \\',
+  '  --header "Content-Type: application/json" \\',
+  '  --data \'{"url":"https://example.com/?utm_source=newsletter"}\'',
+].join("\n");
+
+const usageRequest = [
+  `curl "${apiBase}/api/stats/usage" \\`,
+  '  --header "Authorization: Bearer $LYNKY_API_KEY"',
+].join("\n");
+
+const errors = [
+  ["400", "Invalid URL", "Check the url field. Use a public HTTP or HTTPS address within the URL length limit."],
+  ["401", "Missing or invalid API key", "Check the Authorization header. Use the key exactly as issued."],
+  ["403", "Request refused", "Check that the key is active and that the request goes to the Lynky site hostname."],
+  ["413", "Request body too large", "Send a JSON object with a single URL."],
+  ["429", "Request limit or monthly quota", "Read the response message. Use Retry-After when present, or check usage to see whether you reached the monthly quota."],
+  ["500 / 503", "Service error", "Wait before retrying. Check whether the original request succeeded to avoid spending another slot."],
+];
+
+const inlineLink = "text-(--color-ink) underline underline-offset-4 hover:text-(--color-clean)";
+
+export default function API() {
   return (
     <main className="mx-auto w-full max-w-210 px-6 py-12 sm:px-8 sm:py-16">
-      {/* HEADER */}
+      <title>API guide · Lynky</title>
       <header className="pb-16 sm:pb-20">
         <div className="flex items-center gap-3">
           <span
@@ -24,211 +43,94 @@ const API = () => {
           >
             lynky api
           </span>
-
           <span className="h-px w-8" style={{ backgroundColor: "var(--color-border)" }} />
-
           <span className="text-[10px]" style={{ ...mono, color: "var(--color-ink-soft)" }}>
             interface / v1
           </span>
         </div>
-
         <h1
           className="mt-6 max-w-175 text-[2.7rem] leading-[1.02] sm:text-[3.5rem]"
           style={{ ...display, color: "var(--color-ink)", fontWeight: 500 }}
         >
           Clean and shorten a link with one request.
         </h1>
-
         <p
           className="mt-6 max-w-xl text-base leading-relaxed sm:text-lg"
           style={{ ...body, color: "var(--color-ink-soft)" }}
         >
-          Lynky exposes a small authenticated endpoint for developers, automations, and iPhone
-          Shortcuts. Send a URL. Get a short link back.
+          Use a Lynky API key to shorten a URL or check your monthly usage.
+          Send requests to the Lynky site hostname over HTTPS.
         </p>
+        <nav aria-label="On this page" className="mt-6 flex flex-wrap gap-x-5 gap-y-2 text-sm">
+          <a className={inlineLink} href="#access">Get an API key</a>
+          <a className={inlineLink} href="#shorten">Shorten a URL</a>
+          <a className={inlineLink} href="#usage">Check usage</a>
+          <a className={inlineLink} href="#errors">Response codes</a>
+        </nav>
       </header>
 
-      {/* 01 / CONTRACT */}
-      <Section
-        mark="01 / contract"
-        eyebrow="one endpoint"
-        title="The interface is intentionally small."
-      >
-        <p>
-          The API accepts a URL, runs it through Lynky's cleaning pipeline, shortens the cleaned
-          destination, and returns the resulting short URL.
-        </p>
-
-        <CodeFrame />
-
-        <p>
-          Authentication uses a bearer secret. The API does not need a separate SDK or client
-          library; any environment capable of sending an HTTP request can use it.
-        </p>
-      </Section>
-
-      {/* 02 / DETAILS */}
-      <Section
-        mark="02 / details"
-        eyebrow="request characteristics"
-        title="A small contract, with predictable limits."
-      >
-        <div className="border-y" style={{ borderColor: "var(--color-border)" }}>
-          <DetailRow label="method" value="POST" note="Creates one cleaned and shortened URL." />
-
-          <DetailRow label="endpoint" value="/api/v1/api/urls" note="Versioned authenticated route for URL creation." />
-
-          <DetailRow label="auth" value="Bearer secret" note="Pass the issued API secret in the Authorization header." />
-
-          <DetailRow label="input" value='{ "url": "…" }' note="A single URL in the JSON request body." />
-
-          <DetailRow label="output" value="shortUrl" tone="clean" note="The cleaned destination represented by a Lynky short URL." />
-
-          <DetailRow label="quota" value="Monthly allowance" tone="dirty" note="Applied per API secret. The usage page reports the current limit and consumption; every successful create request counts, including ones that return an already-stored matching link." />
-        </div>
-      </Section>
-
-      {/* 03 / USE */}
-      <Section
-        mark="03 / use"
-        eyebrow="scripts, shortcuts, small tools"
-        title="Use it anywhere you can make an HTTP request."
-      >
-        <p>
-          The API is designed for small integrations rather than a large client ecosystem. A shell
-          script, backend job, browser extension, personal automation, or iPhone Shortcut can all
-          call the same endpoint.
-        </p>
-
-        <div
-          className="grid gap-px border sm:grid-cols-3"
-          style={{ borderColor: "var(--color-border)", backgroundColor: "var(--color-border)" }}
-        >
-          <div className="bg-(--color-bg-alt) p-5">
-            <span className="text-[9px]" style={{ ...mono, color: "var(--color-dirty)" }}>
-              01
-            </span>
-
-            <h3 className="mt-3 text-sm" style={{ ...body, color: "var(--color-ink)", fontWeight: 600 }}>
-              Shortcuts
-            </h3>
-
-            <p className="mt-2 text-xs leading-relaxed" style={{ ...body, color: "var(--color-ink-soft)" }}>
-              Share a URL into an iPhone Shortcut and replace it with the returned Lynky link.
-            </p>
-          </div>
-
-          <div className="bg-(--color-bg-alt) p-5">
-            <span className="text-[9px]" style={{ ...mono, color: "var(--color-dirty)" }}>
-              02
-            </span>
-
-            <h3 className="mt-3 text-sm" style={{ ...body, color: "var(--color-ink)", fontWeight: 600 }}>
-              Scripts
-            </h3>
-
-            <p className="mt-2 text-xs leading-relaxed" style={{ ...body, color: "var(--color-ink-soft)" }}>
-              Clean links from shell scripts, CLI tools, or personal workflows without opening the
-              site.
-            </p>
-          </div>
-
-          <div className="bg-(--color-bg-alt) p-5">
-            <span className="text-[9px]" style={{ ...mono, color: "var(--color-dirty)" }}>
-              03
-            </span>
-
-            <h3 className="mt-3 text-sm" style={{ ...body, color: "var(--color-ink)", fontWeight: 600 }}>
-              Apps
-            </h3>
-
-            <p className="mt-2 text-xs leading-relaxed" style={{ ...body, color: "var(--color-ink-soft)" }}>
-              Use the endpoint as a small URL-cleaning primitive inside a larger application.
-            </p>
-          </div>
-        </div>
-      </Section>
-
-      {/* 04 / ACCESS */}
-      <Section
-        mark="04 / access"
-        eyebrow="private for now"
-        title="Access is issued manually."
-      >
-        <p>
-          API secrets are not self-service yet. Each secret is approved and issued directly before
-          it can be used.
-        </p>
-
+      <Section id="access" mark="01 / access" title="Get an API key">
         <AccessPanel />
       </Section>
 
-      {/* 05 / USAGE */}
-      <Section
-        mark="05 / usage"
-        eyebrow="already have a secret"
-        title="Your quota lives on a separate usage page."
-      >
+      <Section id="shorten" mark="02 / shorten" title="Send a URL to Lynky">
         <p>
-          If you already have an API key, use the usage page to check how much of the monthly
-          allowance has been consumed.
+          Set <code>LYNKY_API_KEY</code> in your shell or secret store. Send one
+          HTTP or HTTPS URL in a JSON object. Lynky cleans the URL and returns
+          the short link in <code>shortUrl</code>.
         </p>
-
-        <NavLink
-          to="/api/usage"
-          className="group grid border sm:grid-cols-[1fr_auto] sm:items-center"
-          style={{ borderColor: "var(--color-border)", backgroundColor: "var(--color-bg-alt)" }}
-        >
-          <div className="p-5 sm:p-6">
-            <span className="text-[9px] uppercase tracking-[0.16em]" style={{ ...mono, color: "var(--color-clean)" }}>
-              member access
-            </span>
-
-            <h3 className="mt-3 text-lg" style={{ ...display, color: "var(--color-ink)", fontWeight: 500 }}>
-              Check API usage.
-            </h3>
-
-            <p className="mt-2 text-sm leading-relaxed" style={{ ...body, color: "var(--color-ink-soft)" }}>
-              Enter your API secret and see the current monthly quota.
-            </p>
-          </div>
-
-          <div
-            className="flex items-center justify-between border-t px-5 py-4 sm:min-w-36.25 sm:border-l sm:border-t-0 sm:px-6"
-            style={{ borderColor: "var(--color-border)" }}
-          >
-            <span className="text-xs" style={{ ...mono, color: "var(--color-clean)" }}>
-              open usage
-            </span>
-
-            <span className="ml-4 text-sm transition-transform group-hover:translate-x-1" style={{ ...mono, color: "var(--color-clean)" }}>
-              →
-            </span>
-          </div>
-        </NavLink>
+        <CodeFrame
+          method="POST"
+          path="/api/v1/api/urls"
+          status="201 Created"
+          request={shortenRequest}
+          response={{ success: true, shortUrl: `${SHORT_URL}/abc1` }}
+        />
+        <p>
+          Each successful shortening request uses one monthly slot, including
+          when Lynky reuses a link. REST, the iPhone Shortcut, and MCP share the
+          allowance for the same key.
+        </p>
       </Section>
 
-      {/* FOOTER */}
-      <footer
-        className="grid border-t py-12 sm:grid-cols-[118px_1fr] sm:gap-10"
-        style={{ borderColor: "var(--color-border)" }}
-      >
-        <span className="text-[10px] uppercase tracking-[0.16em]" style={{ ...mono, color: "var(--color-dirty)" }}>
-          end / api
-        </span>
+      <Section id="usage" mark="03 / usage" title="Read your monthly usage">
+        <p>
+          The usage endpoint returns the current UTC month, the number of
+          slots used, the monthly limit, and the total for the last 12 months.
+          A usage request uses no shortening slots.
+        </p>
+        <CodeFrame
+          method="GET"
+          path="/api/v1/api/stats/usage"
+          status="200 OK"
+          request={usageRequest}
+          response={{
+            success: true,
+            data: { month: "2026-11", currentUsage: 12, monthlyLimit: 10000, totalUsage12m: 84 },
+          }}
+        />
+        <GuideLink to="/api/usage" label="Open the API usage page">
+          Enter your API key to see usage in your browser.
+        </GuideLink>
+      </Section>
 
-        <div className="mt-6 sm:mt-0">
-          <p className="max-w-xl text-xl leading-snug sm:text-2xl" style={{ ...display, color: "var(--color-ink)", fontWeight: 500 }}>
-            One URL in. One clean short link out.
-          </p>
-
-          <p className="mt-4 text-[10px] uppercase tracking-[0.14em]" style={{ ...mono, color: "var(--color-ink-soft)" }}>
-            lynky / api v1
-          </p>
+      <Section id="errors" mark="04 / errors" title="Handle a failed request">
+        <p>Use the HTTP status and the response message to decide what to do next.</p>
+        <div className="border border-(--color-border) bg-white">
+          {errors.map(([status, meaning, action]) => (
+            <DetailRow key={status} label={status} value={meaning} note={action} />
+          ))}
         </div>
-      </footer>
+      </Section>
+
+      <Section id="mcp" mark="05 / integrations" title="Set up a Shortcut or MCP client">
+        <GuideLink to="/iphone-shortcut" label="Set up the iPhone Shortcut">
+          Shorten a URL from the iPhone share sheet.
+        </GuideLink>
+        <GuideLink to="/mcp" label="Connect an agent with MCP">
+          Add Lynky to a client that supports remote MCP.
+        </GuideLink>
+      </Section>
     </main>
   );
-};
-
-export default API;
+}

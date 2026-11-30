@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
-import { getStatsSnapshot } from "../service/stats.service.js";
+import { getStatsSnapshot, getTotalLinksSnapshot } from "../service/stats.service.js";
+import { env } from "../src/config/env.js";
 import { logError } from "../service/logger.js";
 import { setMetricErrorCode } from "../service/metrics.service.js";
 import {
@@ -12,12 +13,13 @@ export const statusController = async (
   res: Response
 ) => {
   try {
-    const stats = await getStatsSnapshot();
+    const stats = await getTotalLinksSnapshot(res.locals.redisDegraded === true);
 
     setStatusCacheHeaders(res);
 
     return res.status(200).json({
       online: true,
+      apiKeyLength: env.API_KEY_LENGTH,
       totalLinks: stats.totalLinks,
       ...(stats.stale ? { stale: true } : {}),
     });
@@ -44,7 +46,7 @@ export const publicStatsController = async (
   res: Response
 ) => {
   try {
-    const stats = await getStatsSnapshot();
+    const stats = await getStatsSnapshot({ cachedOnly: res.locals.redisDegraded === true });
 
     setStatsCacheHeaders(res);
 
@@ -57,6 +59,9 @@ export const publicStatsController = async (
         totalClicksSuccess: stats.totalClicksSuccess,
         totalClicksFailed: stats.totalClicksFailed,
         pendingRedirects: stats.pendingRedirects,
+        ...(stats.pendingRedirectsStale ? { pendingRedirectsStale: true } : {}),
+        ...(stats.metricsRolledUpAt ? { metricsRolledUpAt: stats.metricsRolledUpAt } : {}),
+        ...(stats.metricsIncompleteMonths ? { metricsIncompleteMonths: stats.metricsIncompleteMonths } : {}),
       },
       ...(stats.stale ? { stale: true } : {}),
     });

@@ -24,7 +24,8 @@ export class CacheRateLimitStore implements Store {
 
   constructor(
     readonly prefix: string,
-    windowMs: number
+    windowMs: number,
+    private readonly allowFallback = true,
   ) {
     this.windowMs = windowMs;
   }
@@ -73,7 +74,8 @@ export class CacheRateLimitStore implements Store {
           Date.now() + (ttlMs > 0 ? ttlMs : this.windowMs)
         ),
       };
-    } catch {
+    } catch (error) {
+      if (!this.allowFallback) throw error;
       this.noteFallback();
       return this.fallback.increment(key);
     }

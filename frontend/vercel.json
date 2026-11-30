@@ -1,12 +1,24 @@
 {
   "rewrites": [
     {
+      "source": "/api/v1/:view(status|stats)",
+      "destination": "/api/lynky-:view"
+    },
+    {
       "source": "/api/v1/:path*",
       "destination": "https://short-lynky-hs.vercel.app/api/v1/:path*"
     },
     {
       "source": "/sysadmin/api/:path*",
       "destination": "https://short-lynky-hs.vercel.app/sysadmin/api/:path*"
+    },
+    {
+      "source": "/([Aa][Pp][Ii]|[Aa][Bb][Oo][Uu][Tt]|[Bb][Ll][Oo][Gg]|[Mm][Cc][Pp]|[Ss][Yy][Ss][Aa][Dd][Mm][Ii][Nn]|[Hh][Ee][Aa][Ll][Tt][Hh]|[Rr][Ee][Aa][Dd][Yy]|[Pp][Ii][Nn][Gg]|[Ss][Tt][Aa][Tt][Ss]|[Ss][Tt][Aa][Tt][Uu][Ss])(/?)",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/([0-9A-Za-z]{1,64})(/?)",
+      "destination": "/redirect.html"
     },
     {
       "source": "/(.*)",

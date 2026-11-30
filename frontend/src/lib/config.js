@@ -17,6 +17,23 @@ export const SITE_URL = stripTrailingSlash(
       : 'http://localhost:5173'),
 );
 
+export const MCP_SETUP_URL = new URL(
+  env.VITE_MCP_SETUP_URL?.trim() || '/mcp.json',
+  SITE_URL,
+).href;
+
 export const SHORT_URL = stripTrailingSlash(
   env.VITE_SHORT_URL || SITE_URL,
 );
+
+export const API_BASE_URL = stripTrailingSlash(
+  new URL(env.VITE_API_URL || '/api/v1', SITE_URL).href,
+);
+
+export const TURNSTILE_SITE_KEY = (
+  env.VITE_TURNSTILE_SITE_KEY ?? ''
+).trim();
+
+export const REDIRECT_TURNSTILE_SITE_KEY = (
+  env.VITE_TURNSTILE_REDIRECT_SITE_KEY ?? ''
+).trim();

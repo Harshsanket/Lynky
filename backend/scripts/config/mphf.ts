@@ -23,15 +23,7 @@ export interface MphfArtifact {
   collisions: CollisionEntry[];
 }
 
-export interface SortedArtifact {
-  indexKind: "sorted";
-  seed: number;
-  tableSize: number;
-  hashes: Uint32Array;
-  collisions: CollisionEntry[];
-}
-
-export type BlocklistIndexArtifact = MphfArtifact | SortedArtifact;
+export type BlocklistIndexArtifact = MphfArtifact;
 
 export interface MphfOptions {
   seed?: number;
@@ -196,38 +188,6 @@ export const buildMphf = (
   }
 
   throw new Error(
-    `Unable to build a perfect hash for ${keys.length} keys; try the sorted fallback`
+    `Unable to build a perfect hash for ${keys.length} keys`
   );
-};
-
-export const buildSortedHashes = (
-  keys: readonly string[],
-  seed = DEFAULT_SEED
-): SortedArtifact => {
-  const hashes = keys
-    .map((key) => {
-      const hash = hashKey(key, seed);
-      return { key, lo: hash.lo, hi: hash.hi };
-    })
-    .sort(
-      (left, right) =>
-        left.hi - right.hi ||
-        left.lo - right.lo ||
-        left.key.localeCompare(right.key)
-    );
-
-  const values = new Uint32Array(hashes.length * 2);
-
-  hashes.forEach((hash, index) => {
-    values[index * 2] = hash.lo;
-    values[index * 2 + 1] = hash.hi;
-  });
-
-  return {
-    indexKind: "sorted",
-    seed,
-    tableSize: hashes.length,
-    hashes: values,
-    collisions: collisionEntries(keys, seed),
-  };
 };

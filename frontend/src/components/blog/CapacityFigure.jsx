@@ -1,17 +1,16 @@
 /**
- * CapacityFigure — the 5k/hour request budget and the protective layers around
- * the origin.
+ * CapacityFigure — scoped request budgets and the protective layers around the origin.
  */
 
 import { mono, body } from "../../lib/theme";
 import FigureFrame from "./FigureFrame";
 
 const LAYERS = [
-  ["edge cache", "status / stats / not-found"],
-  ["Vercel Firewall", "pre-application filtering"],
-  ["global budget", "5,000 requests / hour"],
-  ["route limiters", "create + usage reads"],
-  ["origin", "Mongo / Redis / redirect"],
+  ["Vercel Firewall", "filters traffic before the app"],
+  ["CDN", "static page and public summaries"],
+  ["API and Sysadmin", "separate request budgets"],
+  ["Redis", "hourly counter and metrics queue"],
+  ["MongoDB", "cold reads, creates, and rollups"],
 ];
 
 export default function CapacityFigure() {
@@ -61,8 +60,8 @@ export default function CapacityFigure() {
           color: "var(--color-ink-soft)",
         }}
       >
-        Local benchmark context is not a platform capacity guarantee. The tiny
-        Redis/Mongo budgets shape the caching and aggregation choices.
+        CDN hits can skip backend work. A Runtime Cache hit can skip the
+        MongoDB lookup while the resolver still verifies the request.
       </div>
     </FigureFrame>
   );

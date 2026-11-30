@@ -21,12 +21,11 @@ import {
   splitPairPatterns,
   type SplitPairPatterns,
 } from "../../src/config/pair-patterns.js";
-import { buildMphf, buildSortedHashes } from "./mphf.js";
+import { buildMphf } from "./mphf.js";
 
 export interface CompileOptions {
   root?: string;
   outDir?: string;
-  indexKind?: "mphf" | "sorted";
   builtAt?: string;
 }
 
@@ -258,18 +257,14 @@ const typedBuffer = (
   Buffer.from(array.buffer, array.byteOffset, array.byteLength);
 
 const buildBlocklistArtifact = (
-  blocklists: ParsedBlocklists,
-  indexKind: "mphf" | "sorted"
+  blocklists: ParsedBlocklists
 ): Buffer => {
-  const index =
-    indexKind === "mphf"
-      ? buildMphf(blocklists.hosts)
-      : buildSortedHashes(blocklists.hosts);
+  const index = buildMphf(blocklists.hosts);
 
   const header = {
     indexKind: index.indexKind,
     seed: index.seed,
-    bucketCount: index.indexKind === "mphf" ? index.bucketCount : 0,
+    bucketCount: index.bucketCount,
     tableSize: index.tableSize,
     hostCount: blocklists.hosts.length,
     urlCount: blocklists.urls.length,
@@ -290,14 +285,8 @@ const buildBlocklistArtifact = (
   parts.push(writeUInt32(1));
   parts.push(writeUInt32(headerBuffer.byteLength));
   parts.push(headerBuffer);
-
-  if (index.indexKind === "mphf") {
-    parts.push(typedBuffer(index.displacements));
-    parts.push(typedBuffer(index.verification));
-  } else {
-    parts.push(typedBuffer(index.hashes));
-  }
-
+  parts.push(typedBuffer(index.displacements));
+  parts.push(typedBuffer(index.verification));
   parts.push(writeUInt32(collisions.byteLength));
   parts.push(collisions);
   parts.push(writeUInt32(urls.byteLength));
@@ -541,13 +530,7 @@ export const compileConfig = (
     })
   );
 
-  const blocklistIndexKind =
-    options.indexKind ??
-    (process.env.BLOCKLIST_INDEX === "sorted" ? "sorted" : "mphf");
-  const blocklistArtifact = buildBlocklistArtifact(
-    config.blocklists,
-    blocklistIndexKind
-  );
+  const blocklistArtifact = buildBlocklistArtifact(config.blocklists);
 
   writeFile(path.join(outDir, "blocklists.bin"), blocklistArtifact);
 

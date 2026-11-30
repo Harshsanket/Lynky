@@ -5,7 +5,7 @@ const LINKS_UPDATED_EVENT = "lynky:links-updated";
 
 /**
  * LinkCounter — pill showing the global "links cleaned & shortened" count.
- * Reads the same cached `/status` response as ServerStatus and refreshes after
+ * Reads the cached `/status` response and refreshes after
  * a successful shorten, throttled by the cache to at most once per 30s.
  */
 const LinkCounter = () => {

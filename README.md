@@ -5,6 +5,13 @@ Lynky is an open-source URL cleaner and shortener designed to make shared links 
 
 Lynky cleans known tracking parameters from a URL before it is shared, shortens the result, and redirects public short links to the cleaned destination. It provides a public web UI, an authenticated shortening API, and a sysadmin dashboard available whenever its credentials are configured. The cleaning, storage, redirect, and limit behavior is implemented in a TypeScript/Express backend with a React frontend.
 
+## What's new
+
+- Short links open on a standalone page. Turnstile verifies resolution, Vercel Runtime Cache serves hot and missing links, and public status and stats can use the CDN.
+- REST, iPhone Shortcuts, and MCP share API rate limits and a monthly usage budget. Sysadmin has separate limits and uses passkeys with recovery codes.
+- Request and click metrics share a Redis stream with hourly MongoDB rollups. Sysadmin shows provider usage, the next refresh time, and an on-demand refresh.
+- The engineering blog keeps the Mumbai production timings and records the 100,000-link Docker run, quota behavior, and recovery findings.
+
 ## Requirements
 
 - Node.js 24+
@@ -21,12 +28,14 @@ Start MongoDB, then install and configure the backend:
 cd backend
 npm install
 cp .env.example .env
+openssl rand -base64 32  # Set the output as ENCRYPTION_KEY in backend/.env.
+# Set MONGODB_URI and PUBLIC_URL in .env before starting.
 npm run blocklists:fetch
 npm run config:compile
 npm run dev
 ```
 
-Edit `backend/.env` before starting: set a real `ENCRYPTION_KEY`, `MONGODB_URI`, `PUBLIC_URL`, and (for production) `FRONTEND_URL`.
+Generate a new `ENCRYPTION_KEY` for a fresh install. Preserve the existing key when upgrading an environment with stored links. Set `FRONTEND_URL` before running in production.
 
 Install and start the frontend in a second terminal:
 
@@ -42,7 +51,7 @@ Local endpoints:
 - Web UI: `http://localhost:5173`
 - API: `http://localhost:5001/api/v1`
 - Health/readiness: `http://localhost:5001/health`, `http://localhost:5001/ready`
-- Sysadmin: `http://localhost:5173/sysadmin` (set `SYSADMIN_USERNAME` and `SYSADMIN_PASSWORD_HASH` first)
+- Sysadmin: `http://localhost:5173/sysadmin` (see [Sysadmin setup](#sysadmin-setup))
 
 ## Configuration
 
@@ -51,8 +60,8 @@ Backend values mirror `backend/.env.example`; frontend values mirror `frontend/.
 | Variable | Example | Meaning |
 |---|---|---|
 | `MONGODB_URI` | `mongodb://127.0.0.1:27017/lynky_example` | MongoDB connection string (required) |
-| `PUBLIC_URL` | `http://localhost:5001` | Public base URL for generated short links; http(s), no query/fragment/credentials, subpath allowed |
-| `ENCRYPTION_KEY` | `a9Pz/oGv9YZMsHZ7xkpchPwfrMWW7dr9eRdupIu8CBI=` | Destination encryption and HMAC key material; at least 32 characters |
+| `PUBLIC_URL` | `http://localhost:5173` | Frontend base URL for generated short links; http(s), no query/fragment/credentials, subpath allowed |
+| `ENCRYPTION_KEY` | Generate with `openssl rand -base64 32` | Destination encryption and HMAC key material, at least 32 characters |
 | `EXPIRATION_DAYS` | `3` | Link lifetime in days |
 | `PORT` | `5001` | Backend listen port |
 | `NODE_ENV` | `development` | `development`, `test`, or `production` |
@@ -70,8 +79,15 @@ Backend values mirror `backend/.env.example`; frontend values mirror `frontend/.
 ### Limits, caching, and clicks
 | Variable | Example | Meaning |
 |---|---|---|
-| `GLOBAL_RATE_LIMIT_PER_HOUR` | `5000` | Shared global request limit across all routes |
-| `LINK_RATE_LIMIT_PER_15_MIN` | `100` | Per-IP create-route limit (dev/benchmark override; normal default is 100) |
+| `API_RATE_LIMIT_PER_15_MIN` | `60` | Shared per-IP limits for external REST, Shortcuts, and MCP |
+| `API_RATE_LIMIT_PER_HOUR` | `200` | Shared API request units per UTC hour across all IPs |
+| `SYSADMIN_RATE_LIMIT_PER_15_MIN` | `30` | Shared Sysadmin units per 15-minute window |
+| `SYSADMIN_RATE_LIMIT_PER_HOUR` | `60` | Shared Sysadmin units per UTC hour |
+| `SYSADMIN_EMERGENCY_RATE_LIMIT_PER_MIN` | `15` | Per-instance Sysadmin allowance during a Redis outage |
+| `REDIRECT_EMERGENCY_RATE_LIMIT_PER_MIN` | `30` | Per-instance verified resolver admission target during a Redis outage |
+| `API_REDIS_COMMAND_LIMIT_PER_MONTH` | `149272` | External API and MCP share one UTC-month Redis reservation budget |
+| `SYSADMIN_REDIS_COMMAND_LIMIT_PER_MONTH` | `5000` | Sysadmin UTC-month Redis reservation budget |
+| `UPSTASH_REDIS_COMMAND_RESERVE` | `50000` | Unallocated provider commands before optional Redis work is deferred |
 | `SERVER_STAGE_TIMINGS` | `false` | Dev-only per-stage create timing headers; production rejects `true` |
 | `HOT_VISIT_THRESHOLD` | `4` | Visits before a link is marked hot |
 | `HOT_WINDOW_SECONDS` | `300` | Sliding hot-link window |
@@ -86,8 +102,8 @@ Backend values mirror `backend/.env.example`; frontend values mirror `frontend/.
 
 ### Sysadmin
 
-The Mongo-session dashboard is available whenever both credentials below are
-set; there is no separate enable flag.
+Set the recovery pepper and provision a passkey to enable the MongoDB-backed
+Sysadmin dashboard.
 
 API keys are managed from the dashboard:
 
@@ -100,8 +116,7 @@ API keys are managed from the dashboard:
 
 | Variable | Example | Meaning |
 |---|---|---|
-| `SYSADMIN_USERNAME` | `example.admin` | Lowercase letters/dots, 1–15 characters |
-| `SYSADMIN_PASSWORD_HASH` | Hash generated by `npm run admin:hash-password` |
+| `SYSADMIN_RECOVERY_PEPPER` | Generate with `openssl rand -hex 32` | Dedicated secret that protects the stored backup-code verifier |
 
 ### Frontend
 
@@ -109,7 +124,8 @@ API keys are managed from the dashboard:
 |---|---|---|
 | `VITE_API_URL` | `http://localhost:5001/api/v1` | Backend API base including `/api/v1` |
 | `VITE_SITE_URL` | `http://localhost:5173` | Public site origin for canonical/Open Graph metadata |
-| `VITE_SHORT_URL` | `http://localhost:5001` | Short-link origin used in documentation examples |
+| `VITE_MCP_SETUP_URL` | `/mcp.json` on `VITE_SITE_URL` | Manifest URL included in the copied agent setup command |
+| `VITE_SHORT_URL` | `http://localhost:5173` | Short-link origin used in documentation examples |
 | `VITE_API_KEY_LENGTH` | `45` | Must match backend `API_KEY_LENGTH` |
 | `VITE_MAX_URL_LENGTH` | `640` | Must match backend `MAX_URL_LENGTH` |
 
@@ -133,7 +149,6 @@ The cleaned URL is what gets deduplicated and stored. The original input is not 
 ### Algorithms
 
 - Static sets are compiled into a minimal perfect hash (MPHF) with 64-bit verification and exact collision checks.
-- A sorted-hash fallback table handles entries the MPHF cannot place.
 - Provider matching uses a host-hint prefilter, host-suffix walks, and the original provider regex as the final authority.
 - Tracker rules compile into exact sets, prefix arrays, key regexes, and value-conditioned pair patterns; excluded-host sets skip generic groups on listed hosts.
 - Dedupe uses keyed HMAC-SHA-256 (`urlHash`); redirect lookup uses keyed HMAC-SHA-256 (`codeHash`).
@@ -151,7 +166,7 @@ Create-time screening uses HaGeZi wildcard lists (light, NSFW, gambling, URL-sho
 
 ### Shortening, redirects, and limits
 
-A repeated destination is adopted through its `urlHash` rather than duplicated. Code collisions retry within `MAX_CODE_ATTEMPTS`; exhausted attempts return a clean `503`. Upstash Redis caches hot links in production for at most 15 minutes (default), capped by the link's remaining lifetime; development uses the in-memory store. Cold and failed cache paths fall back to MongoDB. The global limit is 5,000 requests/hour by default, with a separate per-IP create limit. Click attempts, successes, and failures are buffered and rolled up into minute, hour, day, and month metrics; 5xx errors go to a bounded error log. Admin sessions use a 30-minute sliding idle timeout and an 8-hour absolute cap.
+Repeated destinations reuse their `urlHash`. Code collisions retry within `MAX_CODE_ATTEMPTS`, and exhausted attempts return `503`. Verified redirects on Vercel use Runtime Cache by default. A cache error can fall back to Redis while it has command headroom, and cold reads use bounded MongoDB lookups. REST and MCP share a limiter. Sysadmin has its own request limits. Click and request metrics roll up into minute, hour, day, and month totals. MongoDB keeps a bounded error log for 5xx responses.
 
 ### URL validation
 
@@ -165,7 +180,116 @@ Dataset families are standardized under `backend/config/trackers/`, `backend/con
 
 ## Deployment
 
-The frontend deploys to Vercel. Production sets `VITE_API_URL=/api/v1` and uses `frontend/vercel.json` to proxy `/api/v1/:path*` and `/sysadmin/api/:path*` to the backend, so browser API traffic is same-origin. Set `VITE_SITE_URL` to the public site origin and `VITE_SHORT_URL` to the public short-link origin; the build fails fast when `VITE_SHORT_URL` is missing. `frontend/vercel.json` also rewrites SPA deep links.
+The frontend routes `/api/v1/:path*` and `/sysadmin/api/:path*` to `BACKEND_ORIGIN` through `frontend/middleware.js`. Set `VITE_API_URL=/api/v1` and the same `INTERNAL_PROXY_SECRET` on both projects. Browser, iPhone Shortcut, and MCP client calls use the frontend hostname. Direct backend calls return `403` except for `/health` and `/ready`, which are available to operational probes. The backend returns `503` for application requests when the production proxy secret is missing. Set `VITE_SITE_URL` to the public site origin and `VITE_SHORT_URL` to the public short-link origin before building.
+
+The production web form requires a matching `INTERNAL_PROXY_SECRET` on both Vercel projects, `VITE_TURNSTILE_SITE_KEY` on the frontend, and `TURNSTILE_SECRET_KEY` on the backend. The form submits through the frontend origin configured by `FRONTEND_URL`. Missing verification configuration or a provider outage returns `503` for web creation. API keys belong on `/api/v1/api/urls` and `/api/v1/mcp`.
+
+For short-link redirects, create a separate **Managed** Turnstile widget for the `PUBLIC_URL` hostname. Set its site key as `VITE_TURNSTILE_REDIRECT_SITE_KEY` on the frontend and its secret as `TURNSTILE_REDIRECT_SECRET_KEY` on the backend before releasing both builds. To limit visible challenges to redirects, set the existing homepage and Sysadmin recovery widget to **Invisible** in Cloudflare.
+
+The redirect page gets a token and sends it in a JSON body to `POST /api/v1/r/:code`. The backend checks the token's hostname, redirect action, and short code before it releases the destination. A missing production key or unavailable verifier stops the redirect. Leave both redirect keys unset to use the local resolver without Turnstile.
+
+### Redirect caching and scheduled metrics
+
+The frontend serves a separate static `redirect.html` for short links. It loads the
+redirect UI and Turnstile without the main app bundle. The two public summary
+GETs return explicit CDN cache headers through dedicated frontend functions.
+The backend still authenticates the frontend proxy. Resolver and Sysadmin
+responses use `no-store`.
+
+The Vercel backend defaults to `REDIRECT_CACHE_MODE=runtime`. After Turnstile,
+it uses Runtime Cache for encrypted destinations and repeat misses. Positive
+entries start with a 60-second TTL capped by the link's expiry. Confirmed
+misses use a 10-second TTL and a per-instance admission cap. A resolved link
+can enter the cache after its first MongoDB read.
+
+To enable stream metrics, set `QSTASH_METRICS_URL` to the exact backend URL
+`https://<backend-origin>/internal/metrics/drain` and set both
+`QSTASH_CURRENT_SIGNING_KEY` and `QSTASH_NEXT_SIGNING_KEY`. In QStash, set the
+existing metrics POST schedule to `0 * * * *` (on the hour in UTC). This can
+replace the separate keep-warm ping. With all three values set, `METRICS_MODE` defaults to
+`stream`; otherwise it defaults to `legacy`. The scheduled worker drains old
+counter keys as well as stream entries. Leave the schedule running through
+rollout and rollback until queued work has cleared. Sysadmin shows the last
+completed stream rollup and flags months with interrupted metrics.
+The dashboard shows a countdown to the hourly run and reloads the stored
+metrics one minute after the scheduled time while visible. **Refresh metrics
+now** drains queued stream entries immediately and reloads the stored metrics.
+The manual refresh shares the worker lock and respects the Redis quota guard.
+
+As Runtime Cache approaches its write limit, set `RUNTIME_CACHE_WRITES=positive`
+to pause shared negative fills or `off` to keep serving existing entries in
+read-only mode. If Runtime Cache pauses, set `REDIRECT_CACHE_MODE=redis` to explicitly switch
+to the existing Redis cache, or `mongo` for bounded indexed lookups. The backend
+automatically switches on a Runtime Cache error surfaced by the SDK. If the
+SDK reports the pause as misses, use the mode setting to switch providers.
+Automatic Redis reserve protection requires the confirmed command meter and
+the Upstash management settings below. The monitor defers optional Redis work
+when usage reaches the confirmed allowance minus `UPSTASH_REDIS_COMMAND_RESERVE`.
+The reserve defaults to 10% of the confirmed limit. Operators can also set
+`METRICS_MODE=paused` to preserve Redis capacity for rate limiting. That pauses
+new metrics while keeping already queued stream entries.
+
+Production requires both short-window settings for each scope. Enable the
+scoped monthly budgets with stream or paused metrics. API calls
+reserve nine commands to cover the maximum limiter, telemetry, and cache
+invalidation attempts. Sysadmin reserves two commands for an ordinary request
+and returns one when a routine success skips telemetry. A manual drain reserves
+14. Hourly key expiry writes come from the shared allowance. A scoped quota
+denial returns HTTP 429 before issuing a Redis command, with a `Retry-After`
+header. Public traffic and the scheduled worker share the provider allowance,
+so total account spend still depends on how much traffic they receive.
+
+On Redis failure, the backend pauses new creates and limits verified redirects
+with per-instance emergency budgets. These budgets are local to each instance.
+When the MongoDB lookup budget is full, cold requests receive `503` and
+`Retry-After`. Cached public stats may return their last available snapshot.
+A full Vercel deployment pause requires an independently hosted origin for
+continued service on a custom domain. An application-level fallback can help
+only while the deployment receives traffic. Configure provider usage alerts
+at 80% and 90% and verify CDN hits and provider meters in a preview before
+production.
+
+The normal verified redirect uses one Redis increment and one stream append
+when no other requests batch with it. In the 31-day budget, 255,896 commands
+for public traffic would fund 127,948 backend resolutions if the public budget
+went entirely to redirects. With 10% CDN headroom, six to eight Vercel
+requests per browser visit would support about 112,500 to 150,000 browser
+visits. Runtime Cache write units, CDN requests, and other traffic can lower
+those totals.
+
+### Provider usage in Sysadmin
+
+Provider usage loads when the signed-in Sysadmin dashboard opens or returns to view. It checks again about every 15 minutes while the page is visible. The backend reuses saved data if it checked that provider in the last 15 minutes. Keep provider credentials in the backend project's server-side environment settings.
+
+| Provider | Backend configuration |
+|---|---|
+| Upstash Redis | Set `UPSTASH_EMAIL`, the Developer API key in `UPSTASH_API_KEY`, and `UPSTASH_REDIS_DATABASE_ID`. Set `UPSTASH_REDIS_CONFIRMED_COMMAND_LIMIT` only after confirming the reported monthly requests match the command quota in Upstash. |
+| Upstash QStash | Use the same Developer API credentials and set `UPSTASH_QSTASH_USER_ID` to the QStash user ID for the monitored region. |
+| MongoDB Atlas Free | The existing MongoDB connection runs `atlasSize` for cluster data and indexes. |
+| Vercel | Set `VERCEL_USAGE_TOKEN` and, when needed, `VERCEL_USAGE_TEAM_ID`. Set `VERCEL_USAGE_FRONTEND_PROJECT_ID` and `VERCEL_USAGE_BACKEND_PROJECT_ID` for project attribution. Confirm the reported meters against the Hobby usage dashboard. |
+
+Readings use each provider's reporting window. Sysadmin saves the latest reading per day in MongoDB with the usage values encrypted and no automatic expiry. When a collection fails, Sysadmin shows the last saved reading and its time, when available. Quota comparisons use the free-tier limits for the monitored Upstash and Atlas resources.
+
+### MCP Endpoint for AI Agents
+
+Stateless Streamable HTTP MCP is available at `POST /api/v1/mcp` using the same API key (`Authorization: Bearer <secret>`):
+
+```json
+{
+  "mcpServers": {
+    "lynky": {
+      "type": "http",
+      "url": "https://lynky-hs.vercel.app/api/v1/mcp",
+      "headers": {
+        "Authorization": "Bearer <your-api-secret>"
+      }
+    }
+  }
+}
+```
+
+- Exposed tools: `shorten_url` (`{ "url": "https://..." }`, cleans + shortens against monthly quota) and `get_api_usage` (`{}`, read-only quota check).
+- `GET /api/v1/mcp` and `DELETE /api/v1/mcp` return `405` (stateless request/response only; JSON-RPC batch arrays are rejected with `400`).
 
 The backend runs on any Node host:
 
@@ -177,13 +301,35 @@ npm start
 
 `npm run build` typechecks, copies `config/` into `dist/`, and compiles the deterministic artifacts. `npm start` runs `node dist/src/server.js`. MongoDB is required. Upstash Redis is required in production for cache, rate limits, click buffering, and admin lockouts; development uses the in-memory store. Set `NODE_ENV=production`, `MONGODB_URI`, `PUBLIC_URL`, `FRONTEND_URL`, `ENCRYPTION_KEY`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, and any `SYSADMIN_*` values. Do not set `SERVER_STAGE_TIMINGS` or other benchmark overrides in production. The benchmark report endpoint is dev-only; the sysadmin dashboard is available whenever its credentials are configured. The production Upstash REST URL must use `https://`; startup refuses `http://`.
 
+## Sysadmin setup
+
+Use a MongoDB replica set and set `SYSADMIN_RECOVERY_PEPPER` in the backend environment and the operator shell. Use the same `ENCRYPTION_KEY` and `FRONTEND_URL` for the operator command and the backend. Keep those secrets in the deployment's secret store. Configure Turnstile for the production frontend before relying on the recovery path.
+
+From the repository root, with the new admin rollout gated, run:
+
+```sh
+npm --prefix backend run sysadmin:setup -- --username sysuser --origin https://lynky-hs.vercel.app
+```
+
+Use the permanent frontend origin for production. Use `http://localhost:5173` for local setup. Open `/sysadmin/setup` and enter the token within 15 minutes. Create and verify your first passkey, then save the recovery PDF somewhere you can access without your phone. Test passkey sign-in before making the new admin flow available. The legacy password and sessions have no access to the new flow. Remove the obsolete `SYSADMIN_USERNAME` and `SYSADMIN_PASSWORD_HASH` environment values at cutover.
+
+If your passkey is unavailable, open `/sysadmin/recover`. The eight-character code is reserved during recovery and consumed when you verify the replacement passkey. A recovery attempt that times out before activation can retry with the same code. Recovery revokes the existing session and removes the old passkey after the replacement is verified. Enrollment and successful recovery issue the PDF once. Leaving the page after issuance without saving it loses that opportunity. If you lose both your passkey and the PDF, the app has no self-service recovery path.
+
+## Release verification
+
+The local Docker run created 100,000 unique short codes in 70.6 seconds with no first-attempt failures. It exercised web, REST, MCP, and signed-in Sysadmin traffic using disposable MongoDB and Redis. The test raised short-window caps and simulated managed services. See the engineering blog for latency distributions and the eight failure scenarios.
+
+Before releasing, verify the frontend proxy, both Turnstile widgets, passkey enrollment and recovery, the signed hourly QStash delivery, and live provider meters in a preview. Keep the encryption key stable during the upgrade and test the deployment against a MongoDB replica set.
+
+The fault tests exposed two release risks. MongoDB can reject writes while `/ready` stays green or web creation returns `500`. The resident rollup worker can fail after MongoDB reconnects, and a single batch can run past its loop budget. Confirm durable writes and a successful rollup after recovery before routing traffic back.
+
 ## Troubleshooting
 
 - **413 `Link too large`**: the JSON body exceeded the limit derived from `MAX_URL_LENGTH`; shorten the URL or raise the limit.
-- **429 responses**: the shared global or per-IP create limit was reached; wait for `Retry-After` or adjust the limits for local load tests only.
+- **429 responses** indicate a scoped API or Sysadmin limit or an authentication throttle. The `Retry-After` header gives the wait time.
 - **Database is unavailable / 503**: check `MONGODB_URI` and whether MongoDB is accepting connections.
 - **Blocklist degraded or closed**: check the files and hashes declared in `config/blocklists/sources.json`; `open` continues with degraded readiness, `closed` rejects creates.
-- **Sysadmin login lockout**: three failures in 15 minutes lock the `(IP, username)` pair, and the login route also has a per-IP 20-attempts/15-minute limiter; wait for the window to expire or clear the in-memory or Upstash state.
+- **Sysadmin cooldown**: passkey verification and recovery use separate MongoDB-backed windows. A `429` includes `Retry-After`.
 - **Upstash configuration missing in production**: startup fails by design; set both `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`.
 - **Stale compiled artifacts**: rerun `npm run blocklists:fetch` and `npm run config:compile`, or `npm run build`.
 
@@ -191,14 +337,14 @@ npm start
 
 Backend:
 
-- `npm test` — unit, integration, config, and failure-path tests via the Node test runner; set `TEST_MONGODB_URI` to run database tests.
+- `npm test` — unit, integration, config, and failure-path tests. Set `TEST_MONGODB_URI` to a disposable MongoDB replica set to run the database tests.
 - `node --import tsx --test tests/*.test.ts` — direct test-runner invocation.
 - `npm run build` — typecheck, copy config, and compile artifacts.
 - `npm run config:validate` — validate config sources and blocklists.
 - `npm run config:compile` — emit deterministic compiled artifacts.
 - `npm run blocklists:fetch` — refresh operator-supplied blocklists.
 - `npm run trackers:fetch` — refresh AdGuard TrackParamFilter and Legitimate URL Shortener sources.
-- `npm run admin:hash-password -- '<password>'` — generate `SYSADMIN_PASSWORD_HASH`.
+- `npm run sysadmin:setup` — provision the sole Sysadmin account and an enrollment token (see below).
 - `npm run provision:keys` — provision API keys.
 
 Frontend:
@@ -213,7 +359,9 @@ Frontend:
 
 Lynky derives separate HMAC keys from `ENCRYPTION_KEY` for URL dedupe, short-code lookup, and code-salt recovery, so a leaked database is not an offline URL-confirmation oracle. Unique `urlHash` and `codeHash` indexes prevent duplicate or placeholder rows, and own-link detection rejects Lynky's own origins. Destinations use AES-256-GCM with authentication tags, so corrupted ciphertext is detected rather than redirected.
 
-Admin sessions use opaque Mongo-backed IDs, a 30-minute sliding idle window, an 8-hour absolute cap, `HttpOnly` cookies that are `Secure` in production, and CSRF tokens on state changes. `SameSite=Strict` is used for same-origin deployments; the split-origin production setup uses `SameSite=None` so the proxied session cookie remains usable. Login failures are rate-limited and do not create Mongo auth-failure documents. A global 5,000/hour Redis limit plus per-IP limiters for create (100/15m), usage reads (60/15m), and sysadmin login (20/15m) bound traffic.
+Hot redirect cache entries expire on a fixed TTL. Hybrid click counters flush in Redis batches, and request metrics coalesce before rolling up. MongoDB Atlas or a local replica set is required for transactional rollup writes. Temporary diagnostics are available only in development.
+
+Sysadmin uses one WebAuthn passkey and one active, opaque MongoDB-backed session. User actions extend the 15-minute idle window up to a 2-hour absolute cap. Dashboard polling does not extend it. A new sign-in replaces the prior session immediately. Production cookies are host-only, `Secure`, `HttpOnly`, and `SameSite=Strict`. Writes require the canonical frontend origin and CSRF protection. Account and challenge data use application-layer encryption, and production MongoDB connections use TLS when Sysadmin is configured.
 
 Production errors are masked: known public validation/policy messages pass through, while internal errors collapse to the generic copy. Logs redact URLs to origins and never include raw URLs, query strings, headers, API keys, ciphertext, or secrets. Config artifacts fail closed when corrupt; blocklist screening is create-time only, so redirects remain stable when lists change.
 
@@ -221,7 +369,7 @@ Production errors are masked: known public validation/policy messages pass throu
 
 - TypeScript for the backend and tooling
 - JavaScript + React for the frontend
-- Tooling: Node test runner, tsx, Vite, Tailwind, gsap
+- Tooling: Node test runner, tsx, Vite, Tailwind
 - No Python in the runtime
 
 ## License
@@ -232,11 +380,11 @@ Lynky is licensed under the GNU General Public License v3. See [LICENSE](./LICEN
 
 Proudly made in Mumbai by Harsh Sanket.
 
-Claude 5.5 by Anthropic, GLM 5.3 by Z.ai, and DeepSeek 4.1 were used during development.
+GPT 6.2 Astra by OpenAI and Gemini 4 Neon by Google were used during development.
 
 ## Acknowledgments
 
-- OpenPhish — phishing intelligence (credited source)
+- Threat intelligence — blocklist sources credited in compiled artifacts
 - HaGeZi — DNS blocklists
 - ClearURLs — tracking-parameter rules
 - AdGuard TrackParamFilter — tracking-parameter rules (GPL-3.0)

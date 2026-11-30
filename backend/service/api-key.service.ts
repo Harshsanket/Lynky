@@ -114,7 +114,8 @@ export const generateApiSecret = (): string => {
 };
 
 export const provisionApiKey = async (
-  options: { label: string }
+  options: { label: string },
+  session?: mongoose.ClientSession
 ): Promise<{ key: ApiKeyProjection; secret: string }> => {
   const secret = generateApiSecret();
   const currentMonth = getUsageMonth();
@@ -132,7 +133,7 @@ export const provisionApiKey = async (
     );
   }
 
-  const key = await ApiKey.create({
+  const key = await new ApiKey({
     keyHash: hashApiSecret(secret),
     label,
     keyPrefix: deriveKeyPrefix(secret),
@@ -140,7 +141,7 @@ export const provisionApiKey = async (
     monthlyUsageCount: 0,
     usageMonth: currentMonth,
     usageHistory: [{ month: currentMonth, count: 0 }],
-  });
+  }).save(session ? { session } : {});
 
   return {
     key: toProjection(key as unknown as ApiKeyProjectionInput),
@@ -196,7 +197,8 @@ export const listApiKeys = async (): Promise<ApiKeyProjection[]> => {
 };
 
 export const resetApiKeyUsage = async (
-  keyId: mongoose.Types.ObjectId | string
+  keyId: mongoose.Types.ObjectId | string,
+  session?: mongoose.ClientSession
 ): Promise<ApiKeyProjection | null> => {
   const currentMonth = getUsageMonth();
 
@@ -228,14 +230,14 @@ export const resetApiKeyUsage = async (
         },
       },
     ],
-    { updatePipeline: true }
+    { updatePipeline: true, ...(session ? { session } : {}) }
   );
 
   if (result.matchedCount === 0) {
     return null;
   }
 
-  const key = await ApiKey.findById(keyId).lean();
+  const key = await ApiKey.findById(keyId).session(session ?? null).lean();
 
   return key
     ? toProjection(key as unknown as ApiKeyProjectionInput)
@@ -244,7 +246,8 @@ export const resetApiKeyUsage = async (
 
 export const setApiKeyStatus = async (
   keyId: mongoose.Types.ObjectId | string,
-  status: "active" | "disabled"
+  status: "active" | "disabled",
+  session?: mongoose.ClientSession
 ): Promise<ApiKeyProjection | null> => {
   if (status !== "active" && status !== "disabled") {
     throw new ApiKeyError("Status must be active or disabled.", 400);
@@ -252,14 +255,15 @@ export const setApiKeyStatus = async (
 
   const result = await ApiKey.updateOne(
     { _id: keyId },
-    { $set: { status } }
+    { $set: { status } },
+    session ? { session } : {}
   );
 
   if (result.matchedCount === 0) {
     return null;
   }
 
-  const key = await ApiKey.findById(keyId).lean();
+  const key = await ApiKey.findById(keyId).session(session ?? null).lean();
 
   return key
     ? toProjection(key as unknown as ApiKeyProjectionInput)
@@ -272,9 +276,10 @@ export const setApiKeyStatus = async (
  * the provisioning CLI never deletes.
  */
 export const deleteApiKey = async (
-  keyId: mongoose.Types.ObjectId | string
+  keyId: mongoose.Types.ObjectId | string,
+  session?: mongoose.ClientSession
 ): Promise<ApiKeyProjection | null> => {
-  const key = await ApiKey.findByIdAndDelete(keyId).lean();
+  const key = await ApiKey.findByIdAndDelete(keyId).session(session ?? null).lean();
 
   return key
     ? toProjection(key as unknown as ApiKeyProjectionInput)
@@ -362,21 +367,6 @@ export const findAndRolloverApiKey = async (
     key.usageHistory = trimUsageHistory(
       key.usageHistory ?? [],
       currentMonth
-    );
-  }
-
-  return key;
-};
-
-export const validateAndPrepareApiKey = async (
-  secret: string
-) => {
-  const key = await findAndRolloverApiKey(secret);
-
-  if (key.monthlyUsageCount >= MONTHLY_LINK_LIMIT) {
-    throw new ApiKeyError(
-      `Monthly quota of ${MONTHLY_LINK_LIMIT.toLocaleString()} links exceeded. Try again next month.`,
-      429
     );
   }
 

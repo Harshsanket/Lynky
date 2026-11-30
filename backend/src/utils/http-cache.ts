@@ -18,16 +18,7 @@ export const setStatsCacheHeaders = (res: Response): void => {
   );
 };
 
-export const setShortLinkNotFoundHeaders = (res: Response): void => {
-  res.setHeader("Cache-Control", "public, max-age=30");
-  res.setHeader(
-    CDN_HEADER,
-    "public, s-maxage=30, stale-while-revalidate=60"
-  );
-  res.setHeader("Vary", "Accept");
-};
-
-export const setSuccessfulRedirectHeaders = (res: Response): void => {
+export const setRedirectResponseHeaders = (res: Response): void => {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader(CDN_HEADER, "no-store");
   res.setHeader("Referrer-Policy", "no-referrer");

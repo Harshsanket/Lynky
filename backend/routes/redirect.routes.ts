@@ -1,13 +1,21 @@
 import { Router } from "express";
 import { redirectToOriginalUrl } from "../controller/redirect.controller.js";
 import { validateShortCode } from "../middleware/redirect-code.middleware.js";
+import { verifyRedirect } from "../middleware/redirect-verification.middleware.js";
+import { setRedirectResponseHeaders } from "../src/utils/http-cache.js";
 
 const router = Router();
 
-// `GET /<code>` resolves a short link to its destination. Validate the code
-// before touching Redis or the database so scanner traffic stays cheap. The
-// controller connects to MongoDB only on a cache/negative-cache miss, which
-// keeps hot redirects database-free.
-router.get("/:code", validateShortCode, redirectToOriginalUrl);
+router.all("/r/:code", (req, res, next) => {
+  setRedirectResponseHeaders(res);
+  if (req.method === "POST") {
+    next();
+    return;
+  }
+
+  res.setHeader("Allow", "POST");
+  res.status(405).json({ success: false, message: "Use POST to resolve a short link." });
+});
+router.post("/r/:code", validateShortCode, verifyRedirect, redirectToOriginalUrl);
 
 export default router;

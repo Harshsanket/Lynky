@@ -14,7 +14,7 @@ const windowKey = (code: string, bucket: number): string =>
 /** Raw Redis key for a cached link; used by the redirect preflight pipeline. */
 export const cachedLinkKey = (code: string): string => linkKey(code);
 
-const ttlFor = (expiresAt: Date, maxSeconds: number): number => {
+export const linkTtl = (expiresAt: Date, maxSeconds: number): number => {
   const remainingSeconds = Math.ceil(
     (expiresAt.getTime() - Date.now()) / 1000
   );
@@ -41,6 +41,7 @@ export const parseCachedLink = (
   }
 
   if (
+    !parsed ||
     typeof parsed.originalUrl !== "string" ||
     typeof parsed.expiresAt !== "string"
   ) {
@@ -77,11 +78,16 @@ export const getCachedLink = async (
   }
 };
 
+export const serializeCachedLink = (link: CachedLink): string => JSON.stringify({
+  originalUrl: link.originalUrl,
+  expiresAt: link.expiresAt.toISOString(),
+});
+
 export const setCachedLink = async (
   code: string,
   link: CachedLink
 ): Promise<void> => {
-  const ttl = ttlFor(link.expiresAt, env.HOT_CACHE_TTL_SECONDS);
+  const ttl = linkTtl(link.expiresAt, env.HOT_CACHE_TTL_SECONDS);
 
   if (ttl <= 0) {
     return;
@@ -90,41 +96,11 @@ export const setCachedLink = async (
   try {
     await getCacheStore().set(
       linkKey(code),
-      JSON.stringify({
-        originalUrl: link.originalUrl,
-        expiresAt: link.expiresAt.toISOString(),
-      }),
+      serializeCachedLink(link),
       ttl
     );
   } catch {
     // Cache failure must never fail a redirect.
-  }
-};
-
-export const slideCachedLink = async (
-  code: string,
-  expiresAt: Date
-): Promise<void> => {
-  const ttl = ttlFor(expiresAt, env.HOT_CACHE_TTL_SECONDS);
-
-  if (ttl <= 0) {
-    await invalidateLinkCache(code);
-    return;
-  }
-
-  try {
-    await getCacheStore().pipeline([
-      { type: "expire", key: linkKey(code), ttlSeconds: ttl },
-      { type: "expire", key: hotKey(code), ttlSeconds: ttl },
-      {
-        type: "hSet",
-        key: hotKey(code),
-        field: "lastVisitedAt",
-        value: new Date().toISOString(),
-      },
-    ]);
-  } catch {
-    // Ignore cache failures.
   }
 };
 
@@ -133,10 +109,7 @@ export const invalidateLinkCache = async (
   options: { throwOnError?: boolean } = {}
 ): Promise<void> => {
   try {
-    await getCacheStore().pipeline([
-      { type: "del", key: linkKey(code) },
-      { type: "del", key: hotKey(code) },
-    ]);
+    await getCacheStore().del(linkKey(code), hotKey(code));
   } catch (error) {
     if (options.throwOnError) {
       throw error;
@@ -171,38 +144,5 @@ export const recordVisitWindow = async (code: string): Promise<number> => {
     return current + (Number.isFinite(previous) ? previous : 0);
   } catch {
     return 0;
-  }
-};
-
-export const markHotLink = async (
-  code: string,
-  expiresAt: Date
-): Promise<void> => {
-  const ttl = ttlFor(expiresAt, env.HOT_CACHE_TTL_SECONDS);
-
-  if (ttl <= 0) {
-    return;
-  }
-
-  try {
-    const now = new Date().toISOString();
-
-    await getCacheStore().pipeline([
-      {
-        type: "hSet",
-        key: hotKey(code),
-        field: "startedAt",
-        value: now,
-      },
-      {
-        type: "hSet",
-        key: hotKey(code),
-        field: "lastVisitedAt",
-        value: now,
-      },
-      { type: "expire", key: hotKey(code), ttlSeconds: ttl },
-    ]);
-  } catch {
-    // Ignore cache failures.
   }
 };

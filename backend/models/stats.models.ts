@@ -11,6 +11,8 @@ export interface IStats extends Document {
   totalClicksAttempts: number;
   totalClicksSuccess: number;
   totalClicksFailed: number;
+  metricsRolledUpAt?: Date;
+  metricsIncompleteMonths?: string[];
 }
 
 const statsSchema = new Schema<IStats>(
@@ -51,6 +53,8 @@ const statsSchema = new Schema<IStats>(
       default: 0,
       min: 0,
     },
+    metricsRolledUpAt: Date,
+    metricsIncompleteMonths: { type: [String], default: undefined },
   },
   {
     timestamps: true,

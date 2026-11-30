@@ -1,26 +1,21 @@
 import type { Request, Response } from "express";
-import {
-  createShortUrlFromPrepared,
-  prepareUrl,
-  ShortCodeExhaustedError,
-} from "../service/url.service.js";
+import { ShortCodeExhaustedError } from "../service/url.service.js";
+import { shortenUrlForApiKey } from "../service/external-shorten.service.js";
 import {
   applyStageTimingHeaders,
   createStageTimings,
 } from "../service/stage-timing.service.js";
 import {
-  decrementApiKeyUsage,
+  ApiKeyError,
   getApiKeyUsageById,
-  incrementApiKeyUsage,
 } from "../service/api-key.service.js";
-import { scheduleTotalLinksIncrement } from "../service/stats.service.js";
 import { logError } from "../service/logger.js";
 import {
   markRequestMetric,
   setMetricErrorCode,
 } from "../service/metrics.service.js";
 import { PublicError, getPublicErrorMessage } from "../service/public-error.service.js";
-import { env } from "../src/config/env.js";
+import { recordTempCreateMetric } from "../service/temp-metrics.service.js";
 
 /**
  * External authenticated shorten endpoint (`/api/v1/api/urls`).
@@ -32,12 +27,20 @@ export const externalShortenController = async (
   req: Request,
   res: Response
 ) => {
+  const startedAt = performance.now();
   const timings = createStageTimings();
 
   try {
     const { url } = req.body ?? {};
 
     if (!url || typeof url !== "string") {
+      recordTempCreateMetric({
+        source: "api",
+        status: 400,
+        outcome: "validation_error",
+        totalMs: performance.now() - startedAt,
+        timings,
+      });
       return res.status(400).json({
         success: false,
         message: "URL is required",
@@ -47,59 +50,59 @@ export const externalShortenController = async (
     const apiKeyId = req.apiKey?.id;
 
     if (!apiKeyId) {
+      recordTempCreateMetric({
+        source: "api",
+        status: 401,
+        outcome: "api_auth",
+        totalMs: performance.now() - startedAt,
+        timings,
+      });
       return res.status(401).json({
         success: false,
         message: "Missing API secret.",
       });
     }
 
-    // Validate and clean before reserving quota so bad input never counts
-    // against the key's monthly allowance.
-    const prepared = prepareUrl(url, timings);
-
-    const incremented = await incrementApiKeyUsage(apiKeyId);
-
-    if (!incremented) {
-      return res.status(429).json({
-        success: false,
-        message: `Monthly quota of ${env.API_KEY_MONTHLY_LIMIT.toLocaleString()} links exceeded. Try again next month.`,
-      });
-    }
-
-    let result;
-
-    try {
-      result = await createShortUrlFromPrepared(prepared, timings);
-
-      if (timings) {
-        timings.created = result.created;
-      }
-    } catch (error) {
-      // The slot was reserved but no link was created; give it back.
-      try {
-        await decrementApiKeyUsage(apiKeyId);
-      } catch (rollbackError) {
-        logError("API KEY USAGE ROLLBACK ERROR", rollbackError, {
-          operation: "externalShortenController",
-        });
-      }
-
-      throw error;
-    }
+    const result = await shortenUrlForApiKey(
+      url,
+      apiKeyId,
+      timings,
+      "externalShortenController"
+    );
 
     applyStageTimingHeaders(res, timings);
 
-    const response = res.status(201).json({
+    recordTempCreateMetric({
+      source: "api",
+      status: 201,
+      outcome: result.created ? "created" : "adopted",
+      totalMs: performance.now() - startedAt,
+      timings,
+    });
+
+    markRequestMetric(res, "linksGenerated");
+    if (result.created) markRequestMetric(res, "linksCreated");
+
+    return res.status(201).json({
       success: true,
       shortUrl: result.shortUrl,
     });
+  } catch (error) {
+    if (error instanceof ApiKeyError && error.statusCode === 429) {
+      recordTempCreateMetric({
+        source: "api",
+        status: 429,
+        outcome: "api_quota",
+        totalMs: performance.now() - startedAt,
+        timings,
+      });
 
-    if (result.created) {
-      scheduleTotalLinksIncrement();
+      return res.status(429).json({
+        success: false,
+        message: error.message,
+      });
     }
 
-    return response;
-  } catch (error) {
     if (error instanceof ShortCodeExhaustedError) {
       markRequestMetric(res, "shortCodeExhausted");
       setMetricErrorCode(
@@ -107,6 +110,13 @@ export const externalShortenController = async (
         "short_code_exhausted",
         "Unable to generate a short code right now. Please try again."
       );
+      recordTempCreateMetric({
+        source: "api",
+        status: error.statusCode,
+        outcome: "error",
+        totalMs: performance.now() - startedAt,
+        timings,
+      });
 
       return res.status(error.statusCode).json({
         success: false,
@@ -124,6 +134,14 @@ export const externalShortenController = async (
         operation: "externalShortenController",
       });
     }
+
+    recordTempCreateMetric({
+      source: "api",
+      status: isPublic ? 400 : 500,
+      outcome: isPublic ? "validation_error" : "error",
+      totalMs: performance.now() - startedAt,
+      timings,
+    });
 
     return res.status(isPublic ? 400 : 500).json({
       success: false,
