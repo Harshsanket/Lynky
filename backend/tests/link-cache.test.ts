@@ -85,14 +85,13 @@ test("invalidates both link and hot keys", async () => {
   assert.equal(await getCacheStore().get("hot:gone"), null);
 });
 
-test("invalidates link and hot keys in a single pipeline call", async () => {
+test("invalidates link and hot keys in one Redis command", async () => {
   const batchingStore = new MemoryCacheStore();
-  const originalPipeline = batchingStore.pipeline.bind(batchingStore);
-  let pipelineCalls = 0;
-
-  batchingStore.pipeline = async (commands) => {
-    pipelineCalls += 1;
-    await originalPipeline(commands);
+  const originalDelete = batchingStore.del.bind(batchingStore);
+  const commands: string[][] = [];
+  batchingStore.del = async (...keys) => {
+    commands.push(keys);
+    await originalDelete(...keys);
   };
 
   setCacheStoreForTests(batchingStore);
@@ -102,7 +101,7 @@ test("invalidates link and hot keys in a single pipeline call", async () => {
 
   await invalidateLinkCache("batched");
 
-  assert.equal(pipelineCalls, 1);
+  assert.deepEqual(commands, [["link:batched", "hot:batched"]]);
   assert.equal(await batchingStore.get("link:batched"), null);
   assert.equal(await batchingStore.get("hot:batched"), null);
 

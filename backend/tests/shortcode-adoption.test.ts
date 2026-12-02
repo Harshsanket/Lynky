@@ -35,8 +35,6 @@ const row = {
   urlHash,
   expiresAt,
   createdAt: new Date(),
-  visitCount: 0,
-  lastVisitedAt: null,
 };
 
 const originalFindOne = Link.findOne;

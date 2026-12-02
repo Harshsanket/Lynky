@@ -6,7 +6,7 @@ import { assertNotOwnLink } from "../service/own-link.service.js";
 import { PublicError } from "../service/public-error.service.js";
 import { validateUrl } from "../service/url-validator.service.js";
 import {
-  getCachedLink,
+  readCachedLink,
   invalidateLinkCache,
   parseCachedLink,
   recordVisitWindow,
@@ -14,12 +14,11 @@ import {
   type CachedLink,
 } from "../service/link-cache.service.js";
 import {
-  isNegativelyCached,
+  getCachedMiss,
   markNegative,
 } from "../service/negative-cache.service.js";
-import { recordClick } from "../service/click-accounting.service.js";
+import { recordSuccessfulRedirect } from "../service/click-accounting.service.js";
 import { RedirectLookupUnavailable, resolveColdLink } from "../service/redirect-lookup.service.js";
-import { hashCode } from "../service/code-hash.service.js";
 import { hasRedisHeadroom, isMetricsPaused } from "../service/redis-quota.service.js";
 import {
   cacheRepeatedMissingRedirect,
@@ -59,15 +58,18 @@ const sendServerError = (res: Response, message: string): Response => {
   });
 };
 
-const captureClick = (res: Response, code: string, success: boolean): void => {
+const sendResolvedDestination = (res: Response, originalUrl: string, source: "cache" | "mongo"): void => {
+  sendSuccessfulRedirect(res, originalUrl);
+  markRequestMetric(res, "redirects");
+  if (source === "cache") markRequestMetric(res, "cacheHit");
   if (res.locals.metricsSuppressed || isMetricsPaused()) return;
 
   if (env.METRICS_MODE === "stream" && env.CLICK_STORAGE_MODE === "hybrid") {
-    res.locals.redirectClick = { codeHash: hashCode(code), success };
+    res.locals.successfulRedirect = true;
     return;
   }
 
-  runInBackground(() => recordClick(code, success), {
+  runInBackground(recordSuccessfulRedirect, {
     event: "redirect_background_failed",
     maxAttempts: 1,
   });
@@ -87,9 +89,11 @@ const cacheColdSuccess = (tier: RedirectCacheResult["tier"], code: string, link:
 
 const readLegacyRedirectCache = async (res: Response, code: string): Promise<RedirectCacheResult> => {
   const preflight = res.locals.redirectCacheRaw as string | null | undefined;
-  const link = preflight === undefined ? await getCachedLink(code) : parseCachedLink(preflight);
+  const { link, unavailable } = preflight === undefined
+    ? await readCachedLink(code)
+    : { link: parseCachedLink(preflight), unavailable: false };
   if (preflight && !link) await invalidateLinkCache(code);
-  return { tier: "redis", link, missing: !link && isNegativelyCached(code) };
+  return { tier: "redis", cacheFallback: unavailable, link, missing: link ? null : getCachedMiss(code) };
 };
 
 export const redirectToOriginalUrl = async (
@@ -105,19 +109,13 @@ export const redirectToOriginalUrl = async (
   try {
     const cacheStart = performance.now();
     const degraded = res.locals.redisDegraded === true;
-    const { tier, link: cached, missing } =
+    const { tier, cacheFallback, link: cached, missing } =
       env.REDIRECT_CACHE_MODE === "legacy" && !degraded
         ? await readLegacyRedirectCache(res, code)
         : await getRedirectCacheEntry(code);
     cacheLookupMs = performance.now() - cacheStart;
 
     if (cached) {
-      markRequestMetric(res, "cacheHit");
-      if (tier === "redis") {
-        markRequestMetric(res, "redisHit");
-        markRequestMetric(res, "redisCalls");
-      }
-
       try {
         const dvStart = performance.now();
         const originalUrl = decryptUrl(cached.originalUrl);
@@ -125,9 +123,7 @@ export const redirectToOriginalUrl = async (
         validateStoredDestination(originalUrl);
         decryptValidateMs = performance.now() - dvStart;
 
-        markRequestMetric(res, "redirects");
-        captureClick(res, code, true);
-        sendSuccessfulRedirect(res, originalUrl);
+        sendResolvedDestination(res, originalUrl, "cache");
         recordTempRedirectMetric({
           status: 200,
           outcome: "hot_cache",
@@ -148,22 +144,15 @@ export const redirectToOriginalUrl = async (
             error instanceof PublicError ? "policy" : "corruption",
         });
       }
-    } else {
-      markRequestMetric(res, "cacheMiss");
-      if (tier === "redis") {
-        markRequestMetric(res, "redisMiss");
-        markRequestMetric(res, "redisCalls");
-      }
     }
 
     if (missing) {
-      if (tier === "runtime" && isNegativelyCached(code)) {
+      if (tier === "runtime" && getCachedMiss(code)) {
         runInBackground(() => cacheRepeatedMissingRedirect(code), {
           event: "redirect_negative_cache_write_failed", maxAttempts: 1,
         });
       }
-      captureClick(res, code, false);
-      sendShortLinkNotFound(res);
+      sendShortLinkNotFound(res, missing);
       recordTempRedirectMetric({
         status: 404,
         outcome: "negative_cache",
@@ -179,10 +168,8 @@ export const redirectToOriginalUrl = async (
 
     try {
       const mongoStart = performance.now();
-      const fallback = degraded || tier === "mongo" || (tier === "redis" && env.REDIRECT_CACHE_MODE !== "legacy");
-      link = await resolveColdLink(code, fallback);
+      link = await resolveColdLink(code, degraded || cacheFallback);
       mongoLookupMs = performance.now() - mongoStart;
-      markRequestMetric(res, "mongoCalls");
     } catch (error) {
       res.locals.metricsSuppressed = true;
       setMetricErrorCode(
@@ -212,10 +199,8 @@ export const redirectToOriginalUrl = async (
     }
 
     if (!link) {
-      if (env.REDIRECT_CACHE_MODE === "legacy") markNegative(code);
-      else rememberMissingRedirect(code);
-      captureClick(res, code, false);
-      sendShortLinkNotFound(res);
+      const miss = env.REDIRECT_CACHE_MODE === "legacy" ? markNegative(code) : rememberMissingRedirect(code);
+      sendShortLinkNotFound(res, miss);
       recordTempRedirectMetric({
         status: 404,
         outcome: "not_found",
@@ -244,7 +229,6 @@ export const redirectToOriginalUrl = async (
         kind: "corruption",
       });
 
-      captureClick(res, code, false);
       sendServerError(res, "Unable to resolve destination");
       recordTempRedirectMetric({
         status: 500,
@@ -262,8 +246,7 @@ export const redirectToOriginalUrl = async (
     } catch (error) {
       const policyFailure = error instanceof PublicError;
 
-      if (env.REDIRECT_CACHE_MODE === "legacy") markNegative(code);
-      captureClick(res, code, false);
+      if (env.REDIRECT_CACHE_MODE === "legacy") markNegative(code, undefined, false);
 
       if (policyFailure) {
         logWarn("redirect_destination_rejected", {
@@ -309,9 +292,7 @@ export const redirectToOriginalUrl = async (
     }
 
     decryptValidateMs = performance.now() - dvStart;
-    markRequestMetric(res, "redirects");
-    captureClick(res, code, true);
-    sendSuccessfulRedirect(res, originalUrl);
+    sendResolvedDestination(res, originalUrl, "mongo");
     recordTempRedirectMetric({
       status: 200,
       outcome: "cold_mongo",
@@ -328,7 +309,6 @@ export const redirectToOriginalUrl = async (
       operation: "redirectToOriginalUrl",
     });
 
-    captureClick(res, code, false);
     sendServerError(res, "Unable to redirect");
     recordTempRedirectMetric({
       status: 500,

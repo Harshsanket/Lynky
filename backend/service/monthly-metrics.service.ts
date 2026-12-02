@@ -4,11 +4,18 @@ import type { IMonthlyMetricRollup } from "../models/metrics.models.js";
 import { env } from "../src/config/env.js";
 import { decryptMonthlyMetrics, encryptMonthlyMetrics } from "./encryption.service.js";
 
-export const REQUEST_ROLLUP_FIELDS = [
-  "requests", "success", "failed", "status4xx", "status5xx", "status429",
-  "cacheHit", "cacheMiss", "redisHit", "redisMiss", "mongoCalls", "redisCalls",
-  "latencySum", "latencyCount", "errorCount", "authFailures", "shortCodeExhausted",
+// Historical snapshots and pending batches can still include these counters.
+const HISTORICAL_FIELDS = [
+  "requests", "success", "failed", "latencyCount", "latencySum", "errorCount",
+  "cacheMiss", "redisHit", "redisMiss", "mongoCalls", "redisCalls",
 ] as const;
+const ACTIVE_ROUTE_FIELDS = [
+  "status4xx", "status5xx", "status429",
+  "cacheHit",
+  "authFailures", "shortCodeExhausted",
+] as const;
+
+export const REQUEST_ROLLUP_FIELDS = [...ACTIVE_ROUTE_FIELDS, ...HISTORICAL_FIELDS] as const;
 
 export const LINK_HISTORY_FIELDS = ["linksGenerated", "linksCreated", "redirects"] as const;
 const ROLLUP_FIELDS = [...REQUEST_ROLLUP_FIELDS, ...LINK_HISTORY_FIELDS] as const;
@@ -202,8 +209,8 @@ export const getMonthlyMetrics = async (month?: string, now = new Date()) => {
 
   const { metrics } = entry;
   const totals = Object.fromEntries(
-    ROLLUP_FIELDS.map((field) => [field, metrics[field] ?? 0])
-  ) as Record<(typeof ROLLUP_FIELDS)[number], number>;
+    [...ACTIVE_ROUTE_FIELDS, ...LINK_HISTORY_FIELDS].map((field) => [field, metrics[field] ?? 0])
+  );
   const peaks = Object.fromEntries(
     PEAK_FIELDS.map((field) => [field, metrics[field] ?? null])
   ) as Record<(typeof PEAK_FIELDS)[number], number | null>;
@@ -219,12 +226,11 @@ export const getMonthlyMetrics = async (month?: string, now = new Date()) => {
       trackedSince: entry.trackedSince ?? null,
       perKeyLimit: entry.perKeyLimit?.value ?? (isCurrent ? env.API_KEY_MONTHLY_LIMIT : null),
       metrics: {
+        ...metrics,
         ...totals,
         ...peaks,
         linksCreated: entry.trackedSince ? (metrics.linksCreated ?? 0) : null,
-        avgMs: metrics.latencyCount ? (metrics.latencySum ?? 0) / metrics.latencyCount : null,
-        minMs: metrics.minMs ?? null,
-        maxMs: metrics.maxMs ?? null,
+        ...(metrics.latencyCount ? { avgMs: (metrics.latencySum ?? 0) / metrics.latencyCount } : {}),
       },
     },
   };

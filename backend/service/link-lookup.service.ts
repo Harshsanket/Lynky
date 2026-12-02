@@ -4,7 +4,7 @@ import { hashCode } from "./code-hash.service.js";
 
 export type RedirectLink = Pick<
   ILink,
-  "originalUrl" | "expiresAt" | "visitCount" | "lastVisitedAt"
+  "originalUrl" | "expiresAt"
 > & { _id: unknown; codeHash: string };
 
 /**

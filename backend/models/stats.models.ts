@@ -8,9 +8,6 @@ export interface IStats extends Document {
   key: string;
   totalLinks: number;
   totalRedirects: number;
-  totalClicksAttempts: number;
-  totalClicksSuccess: number;
-  totalClicksFailed: number;
   metricsRolledUpAt?: Date;
   metricsIncompleteMonths?: string[];
 }
@@ -36,23 +33,6 @@ const statsSchema = new Schema<IStats>(
       min: 0,
     },
 
-    totalClicksAttempts: {
-      type: Number,
-      default: 0,
-      min: 0,
-    },
-
-    totalClicksSuccess: {
-      type: Number,
-      default: 0,
-      min: 0,
-    },
-
-    totalClicksFailed: {
-      type: Number,
-      default: 0,
-      min: 0,
-    },
     metricsRolledUpAt: Date,
     metricsIncompleteMonths: { type: [String], default: undefined },
   },

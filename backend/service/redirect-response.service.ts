@@ -1,14 +1,20 @@
 import type { Response } from "express";
+import type { CachedMiss } from "./negative-cache.service.js";
 
 /**
  * Send a 404 JSON response for missing or expired short codes.
  * The frontend redirect page renders `<NotFound />` in-place on 404 without
  * bouncing to the backend.
  */
-export const sendShortLinkNotFound = (res: Response): void => {
+export const sendShortLinkNotFound = (res: Response, miss?: CachedMiss): void => {
+  if (miss?.confirmed) res.locals.skipRedisRequestMetrics = true;
   res.status(404).json({
     success: false,
     message: "Short URL not found or expired",
+    ...(miss?.confirmed && {
+      code: "short_link_missing",
+      cacheForMs: Math.max(0, Math.min(10_000, miss.expiresAt - Date.now())),
+    }),
   });
 };
 

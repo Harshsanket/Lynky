@@ -72,7 +72,7 @@ const makeResponse = (): any => ({
 const request = {
   params: { code },
   headers: {},
-  method: "GET",
+  method: "POST",
   path: `/${code}`,
 } as any;
 
@@ -114,8 +114,8 @@ run("promotes ciphertext and serves the next redirect from cache", async () => {
       await redirectToOriginalUrl(request, res);
       await flushBackgroundTasksForTests();
 
-      assert.equal(res.statusCode, 302);
-      assert.equal(res.redirectUrl, destination);
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.body?.data?.url, destination);
     }
 
     const cached = await getCachedLink(code);
@@ -130,8 +130,8 @@ run("promotes ciphertext and serves the next redirect from cache", async () => {
     await redirectToOriginalUrl(request, hotRes);
     await flushBackgroundTasksForTests();
 
-    assert.equal(hotRes.statusCode, 302);
-    assert.equal(hotRes.redirectUrl, destination);
+    assert.equal(hotRes.statusCode, 200);
+    assert.equal(hotRes.body?.data?.url, destination);
     assert.equal(findOneCalls, callsBeforeHotHit);
   } finally {
     (Link as any).findOne = originalFindOne;

@@ -15,6 +15,7 @@ process.env.MONGODB_URI =
 process.env.ENCRYPTION_KEY = "test-encryption-key-0123456789abcdef";
 process.env.PUBLIC_URL = "https://lynky.test";
 process.env.EXPIRATION_DAYS = "30";
+process.env.API_KEY_LENGTH = "43";
 
 const run = testMongoUri ? test : test.skip;
 const mongoose = (await import("mongoose")).default;
@@ -45,10 +46,9 @@ run("POST /api/v1/status returns the same body as GET", async () => {
 
     assert.equal(getResponse.status, 200);
     assert.equal(postResponse.status, 200);
-    assert.deepEqual(
-      await postResponse.json(),
-      await getResponse.json()
-    );
+    const body = await getResponse.json();
+    assert.equal(body.apiKeyLength, 43);
+    assert.deepEqual(await postResponse.json(), body);
     assert.equal(
       postResponse.headers.get("cache-control"),
       getResponse.headers.get("cache-control")
@@ -60,5 +60,36 @@ run("POST /api/v1/status returns the same body as GET", async () => {
         else resolve();
       });
     });
+  }
+});
+
+run("MCP setup can verify an issued key without spending quota", async () => {
+  const { default: app } = await import("../src/app.js");
+  const { connectDatabase } = await import("../database/index.database.js");
+  const { provisionApiKey, deleteApiKey } = await import("../service/api-key.service.js");
+  await connectDatabase();
+  const { key, secret } = await provisionApiKey({ label: "MCP setup test" });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve) => server.once("listening", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const base = `http://127.0.0.1:${address.port}`;
+
+  try {
+    const status = await fetch(`${base}/api/v1/status`).then((response) => response.json()) as { apiKeyLength: number };
+    assert.equal(secret.length, status.apiKeyLength);
+    const checkKey = (value: string) => fetch(`${base}/api/v1/api/stats/usage`, {
+      headers: { Authorization: `Bearer ${value}` },
+    });
+    assert.equal((await checkKey("x".repeat(status.apiKeyLength - 1))).status, 401);
+    assert.equal((await checkKey("x".repeat(status.apiKeyLength))).status, 401);
+    const response = await checkKey(secret);
+    assert.equal(response.status, 200);
+    const body = await response.json() as { success: boolean; data: { currentUsage: number } };
+    assert.equal(body.success, true);
+    assert.equal(body.data.currentUsage, 0);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await deleteApiKey(key.id);
   }
 });

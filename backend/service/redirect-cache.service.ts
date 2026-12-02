@@ -2,14 +2,14 @@ import { getCache } from "@vercel/functions";
 import { env } from "../src/config/env.js";
 import {
   cachedLinkKey,
-  getCachedLink,
+  readCachedLink,
   invalidateLinkCache,
   linkTtl,
   parseCachedLink,
   serializeCachedLink,
   type CachedLink,
 } from "./link-cache.service.js";
-import { clearNegative, isNegativelyCached, markNegative } from "./negative-cache.service.js";
+import { clearNegative, getCachedMiss, markNegative, type CachedMiss } from "./negative-cache.service.js";
 import { hashCode } from "./code-hash.service.js";
 import { getCacheStore } from "./redis.client.js";
 import { canUseRedis, hasRedisHeadroom } from "./redis-quota.service.js";
@@ -26,8 +26,9 @@ type CacheTier = "runtime" | "redis" | "mongo";
 
 export interface RedirectCacheResult {
   tier: CacheTier;
+  cacheFallback: boolean;
   link: CachedLink | null;
-  missing: boolean;
+  missing: CachedMiss | null;
 }
 
 let runtimeUnavailableUntil = 0;
@@ -43,29 +44,39 @@ const onRuntimeError = (): void => {
   }
 };
 
-const fallbackTier = (): CacheTier => hasRedisHeadroom() ? "redis" : "mongo";
 const tag = (key: string) => `lynky-redirect-${key}`;
 
 export const getRedirectCacheEntry = async (code: string): Promise<RedirectCacheResult> => {
-  const key = hashCode(code);
-  let tier: CacheTier = env.REDIRECT_CACHE_MODE === "runtime"
-    ? (Date.now() < runtimeUnavailableUntil ? fallbackTier() : "runtime")
-    : (env.REDIRECT_CACHE_MODE === "mongo" ? "mongo" : fallbackTier());
-
-  if (tier === "runtime") {
+  const mode = env.REDIRECT_CACHE_MODE;
+  if (mode === "runtime" && Date.now() >= runtimeUnavailableUntil) {
     try {
-      const stored = await cache.get(key);
-      if (stored === MISSING) return { tier, link: null, missing: true };
+      const stored = await cache.get(hashCode(code));
+      // Older deployments stored a bare marker with no transferable lifetime.
+      if (stored === MISSING) return { tier: "runtime", cacheFallback: false, link: null, missing: { confirmed: true, expiresAt: 0 } };
+      if (typeof stored === "string" && stored.startsWith("missing:")) {
+        const expiresAt = Number(stored.slice("missing:".length));
+        if (Number.isSafeInteger(expiresAt) && expiresAt > Date.now()) {
+          return { tier: "runtime", cacheFallback: false, link: null, missing: { confirmed: true, expiresAt } };
+        }
+      }
       const link = typeof stored === "string" ? parseCachedLink(stored) : null;
-      return { tier, link, missing: !link && isNegativelyCached(code) };
+      return { tier: "runtime", cacheFallback: false, link, missing: link ? null : getCachedMiss(code) };
     } catch {
       onRuntimeError();
-      tier = fallbackTier();
     }
   }
 
-  const link = tier === "redis" ? await getCachedLink(code) : null;
-  return { tier, link, missing: !link && isNegativelyCached(code) };
+  if (mode === "mongo" || !hasRedisHeadroom()) {
+    return { tier: "mongo", cacheFallback: mode !== "mongo", link: null, missing: getCachedMiss(code) };
+  }
+
+  const { link, unavailable } = await readCachedLink(code);
+  return {
+    tier: "redis",
+    cacheFallback: mode === "runtime" || unavailable,
+    link,
+    missing: link ? null : getCachedMiss(code),
+  };
 };
 
 export const cacheResolvedRedirect = async (
@@ -90,12 +101,13 @@ export const cacheResolvedRedirect = async (
   }
 };
 
-export const rememberMissingRedirect = (code: string): void => markNegative(code, NEGATIVE_TTL_SECONDS * 1000);
+export const rememberMissingRedirect = (code: string): CachedMiss => markNegative(code, NEGATIVE_TTL_SECONDS * 1000);
 
 // Admit repeated local misses only, with a second bound on shared writes.
 // Single, random nonexistent codes stay in the short-lived local cache.
 export const cacheRepeatedMissingRedirect = async (code: string): Promise<void> => {
-  if (env.RUNTIME_CACHE_WRITES !== "all" || !isNegativelyCached(code) ||
+  const miss = getCachedMiss(code);
+  if (env.RUNTIME_CACHE_WRITES !== "all" || !miss?.confirmed ||
     Date.now() < runtimeUnavailableUntil) return;
 
   const key = hashCode(code);
@@ -110,7 +122,9 @@ export const cacheRepeatedMissingRedirect = async (code: string): Promise<void> 
 
   // Consume the local hint. The shared marker covers subsequent requests.
   clearNegative(code);
-  const pending = cache.set(key, MISSING, { ttl: NEGATIVE_TTL_SECONDS, tags: [tag(key)], name: "" })
+  const pending = cache.set(key, `missing:${miss.expiresAt}`, {
+    ttl: Math.max(1, Math.ceil((miss.expiresAt - Date.now()) / 1000)), tags: [tag(key)], name: "",
+  })
     .catch(onRuntimeError)
     .finally(() => negativePending.delete(key));
   negativePending.set(key, pending);

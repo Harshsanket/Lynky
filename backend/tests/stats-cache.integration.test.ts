@@ -49,9 +49,6 @@ run("caches the stats snapshot and force-refreshes on demand", async () => {
     key: "global",
     totalLinks: 5,
     totalRedirects: 2,
-    totalClicksAttempts: 10,
-    totalClicksSuccess: 7,
-    totalClicksFailed: 3,
   });
 
   invalidateStatsCache();
@@ -59,7 +56,7 @@ run("caches the stats snapshot and force-refreshes on demand", async () => {
   const first = await getStatsSnapshot({ force: true });
 
   assert.equal(first.totalLinks, 5);
-  assert.equal(first.totalClicksSuccess, 7);
+  assert.equal(first.totalRedirects, 2);
 
   await Stats.updateOne({ key: "global" }, { $set: { totalLinks: 9 } });
 

@@ -13,9 +13,11 @@ const {
   sendShortLinkNotFound,
   sendSuccessfulRedirect,
 } = await import("../service/redirect-response.service.js");
+const { setRedirectResponseHeaders } = await import("../src/utils/http-cache.js");
 
 const makeRes = () => {
   const res = {
+    locals: {},
     statusCode: 200,
     headers: {} as Record<string, string>,
     body: undefined as unknown,
@@ -41,29 +43,10 @@ const makeRes = () => {
   return res;
 };
 
-const browser = { headers: { accept: "text/html" } } as any;
-const api = { headers: { accept: "application/json" } } as any;
-
-test("browsers get a cacheable 302 to the frontend NotFound page", () => {
+test("missing or expired codes return a 404 JSON error", () => {
   const res = makeRes();
 
-  sendShortLinkNotFound(browser, res as any);
-
-  assert.equal(res.statusCode, 302);
-  assert.equal(res.location, "https://frontend.test/not-found");
-  assert.match(res.headers["cache-control"] ?? "", /max-age=30/);
-  assert.match(
-    res.headers["vercel-cdn-cache-control"] ?? "",
-    /s-maxage=30/
-  );
-  assert.equal(res.headers.vary, "Accept");
-  assert.equal(res.headers["set-cookie"], undefined);
-});
-
-test("API clients keep the JSON 404", () => {
-  const res = makeRes();
-
-  sendShortLinkNotFound(api, res as any);
+  sendShortLinkNotFound(res as any);
 
   assert.equal(res.statusCode, 404);
   assert.deepEqual(res.body, {
@@ -72,27 +55,43 @@ test("API clients keep the JSON 404", () => {
   });
 });
 
-test("policy failures are cacheable 410s or frontend redirects", () => {
-  const apiRes = makeRes();
-  sendShortLinkGone(api, apiRes as any);
+test("redirect routes set no-store and no-referrer headers", () => {
+  const res = makeRes();
+  setRedirectResponseHeaders(res as any);
 
-  assert.equal(apiRes.statusCode, 410);
-
-  const browserRes = makeRes();
-  sendShortLinkGone(browser, browserRes as any);
-
-  assert.equal(browserRes.statusCode, 302);
-  assert.equal(browserRes.location, "https://frontend.test/not-found");
+  assert.equal(res.headers["cache-control"], "no-store");
+  assert.equal(res.headers["vercel-cdn-cache-control"], "no-store");
+  assert.equal(res.headers["referrer-policy"], "no-referrer");
 });
 
-test("successful redirects are never cached", () => {
+test("policy failures return a 410 JSON error", () => {
+  const res = makeRes();
+  sendShortLinkGone(res as any);
+  assert.equal(res.statusCode, 410);
+});
+
+test("successful resolves return the destination as JSON", () => {
   const res = makeRes();
 
   sendSuccessfulRedirect(res as any, "https://example.com/");
 
-  assert.equal(res.statusCode, 302);
-  assert.equal(res.location, "https://example.com/");
-  assert.equal(res.headers["cache-control"], "no-store");
-  assert.equal(res.headers["vercel-cdn-cache-control"], "no-store");
-  assert.equal(res.headers["referrer-policy"], "no-referrer");
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body, {
+    success: true,
+    data: { url: "https://example.com/" },
+  });
+});
+
+test("only confirmed misses carry a bounded remaining browser cache lifetime", (t) => {
+  t.mock.method(Date, "now", () => 100_000);
+  for (const [expiresAt, expected] of [[130_000, 10_000], [101_500, 1500], [99_000, 0]] as const) {
+    const res = makeRes();
+    sendShortLinkNotFound(res as any, { confirmed: true, expiresAt });
+    assert.deepEqual(res.body, {
+      success: false, code: "short_link_missing", cacheForMs: expected, message: "Short URL not found or expired",
+    });
+  }
+  const rejected = makeRes();
+  sendShortLinkNotFound(rejected as any, { confirmed: false, expiresAt: 130_000 });
+  assert.equal(Object.hasOwn(rejected.body as object, "cacheForMs"), false);
 });

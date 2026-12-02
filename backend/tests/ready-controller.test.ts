@@ -58,7 +58,7 @@ const controller = (connectDatabase: () => Promise<unknown>) =>
   createReadyController({
     connectDatabase,
     getRuntime: () => runtime,
-    getCacheStatus: () => cache,
+    getCacheStatus: async () => cache,
   });
 
 test("readyState 1 returns ready without attempting a connection", async () => {

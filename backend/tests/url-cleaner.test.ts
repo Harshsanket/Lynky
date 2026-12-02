@@ -57,7 +57,7 @@ test("does not unwrap generic url parameters on arbitrary hosts", () => {
     cleanUrl(
       "https://example.com/go?url=https://evil.example/phish"
     ),
-    "https://example.com/go?url=https%3A%2F%2Fevil.example%2Fphish"
+    "https://example.com/go?url=https://evil.example/phish"
   );
 });
 
@@ -68,11 +68,31 @@ test("keeps repeated parameters with different values", () => {
   );
 });
 
-test("collapses identical repeated parameters", () => {
+test("keeps identical repeated parameters", () => {
   assert.equal(
     cleanUrl("https://shop.example.com/search?a=1&a=1"),
-    "https://shop.example.com/search?a=1"
+    "https://shop.example.com/search?a=1&a=1"
   );
+});
+
+test("preserves the original encoding and order of retained fields", () => {
+  assert.equal(
+    cleanUrl("https://example.com/?a=x%20y&utm_source=x&a=x+y&bare&a=%2f&empty=&a=it's"),
+    "https://example.com/?a=x%20y&a=x+y&bare&a=%2f&empty=&a=it's"
+  );
+});
+
+test("preserves recognized signed URLs and still validates their destinations", () => {
+  for (const signed of [
+    "https://example.com:443/./object?X-Amz-Signature=abc&utm_source=x&a=%2f",
+    "https://example.com/object?X-Goog-Signature=abc&utm_source=x",
+    "https://example.com/object?sv=2024-08-04&sig=a%2Bb&ref=keep",
+    "https://example.com/object?Signature=abc&Key-Pair-Id=fixture&utm_source=x",
+  ]) {
+    assert.equal(prepareUrl(signed).cleanedUrl, signed);
+  }
+  assert.throws(() => prepareUrl("https://127.0.0.1/?X-Amz-Signature=abc"));
+  assert.throws(() => prepareUrl("https://lynky.test/?X-Amz-Signature=abc"));
 });
 
 test("removes referral parameters but keeps allowlisted affiliate tags", () => {

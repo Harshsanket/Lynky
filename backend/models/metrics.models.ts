@@ -7,23 +7,23 @@ import mongoose, { Schema, type Document } from "mongoose";
 export interface IMetricRollup extends Document {
   route: string;
   windowStart: Date;
-  requests: number;
-  success: number;
-  failed: number;
+  requests?: number;
+  success?: number;
+  failed?: number;
   status4xx: number;
   status5xx: number;
   status429: number;
   cacheHit: number;
-  cacheMiss: number;
-  redisHit: number;
-  redisMiss: number;
-  mongoCalls: number;
-  redisCalls: number;
-  latencySum: number;
-  latencyCount: number;
-  minMs: number;
-  maxMs: number;
-  errorCount: number;
+  cacheMiss?: number;
+  redisHit?: number;
+  redisMiss?: number;
+  mongoCalls?: number;
+  redisCalls?: number;
+  latencySum?: number;
+  latencyCount?: number;
+  minMs?: number;
+  maxMs?: number;
+  errorCount?: number;
   authFailures: number;
   /**
    * Sparse by design: written only when short-code generation exhausts its
@@ -40,23 +40,23 @@ export interface IMetricRollup extends Document {
 const metricFields = {
   route: { type: String, required: true },
   windowStart: { type: Date, required: true },
-  requests: { type: Number, default: 0, min: 0 },
-  success: { type: Number, default: 0, min: 0 },
-  failed: { type: Number, default: 0, min: 0 },
+  requests: { type: Number, min: 0 },
+  success: { type: Number, min: 0 },
+  failed: { type: Number, min: 0 },
   status4xx: { type: Number, default: 0, min: 0 },
   status5xx: { type: Number, default: 0, min: 0 },
   status429: { type: Number, default: 0, min: 0 },
   cacheHit: { type: Number, default: 0, min: 0 },
-  cacheMiss: { type: Number, default: 0, min: 0 },
-  redisHit: { type: Number, default: 0, min: 0 },
-  redisMiss: { type: Number, default: 0, min: 0 },
-  mongoCalls: { type: Number, default: 0, min: 0 },
-  redisCalls: { type: Number, default: 0, min: 0 },
-  latencySum: { type: Number, default: 0, min: 0 },
-  latencyCount: { type: Number, default: 0, min: 0 },
-  minMs: { type: Number, default: 0, min: 0 },
-  maxMs: { type: Number, default: 0, min: 0 },
-  errorCount: { type: Number, default: 0, min: 0 },
+  cacheMiss: { type: Number, min: 0 },
+  redisHit: { type: Number, min: 0 },
+  redisMiss: { type: Number, min: 0 },
+  mongoCalls: { type: Number, min: 0 },
+  redisCalls: { type: Number, min: 0 },
+  latencySum: { type: Number, min: 0 },
+  latencyCount: { type: Number, min: 0 },
+  minMs: { type: Number, min: 0 },
+  maxMs: { type: Number, min: 0 },
+  errorCount: { type: Number, min: 0 },
   authFailures: { type: Number, default: 0, min: 0 },
   shortCodeExhausted: { type: Number, default: 0, min: 0 },
   eventLoopLagP99Ms: { type: Number, default: 0, min: 0 },

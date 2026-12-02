@@ -9,58 +9,9 @@ process.env.EXPIRATION_DAYS = "30";
 
 const {
   csrfTokenMatches,
-  sameSiteForDeployment,
   sessionCookieOptions,
   clearSessionCookieOptions,
 } = await import("../service/admin-auth.service.js");
-
-const config = (
-  isProduction: boolean,
-  publicUrl: string,
-  frontendUrl: string | undefined
-) => ({
-  isProduction,
-  PUBLIC_URL: publicUrl,
-  FRONTEND_URL: frontendUrl,
-});
-
-test("development keeps SameSite=Strict even when origins differ", () => {
-  assert.equal(
-    sameSiteForDeployment(
-      config(false, "http://localhost:5080", "http://localhost:5173")
-    ),
-    "strict"
-  );
-});
-
-test("production same-origin keeps SameSite=Strict", () => {
-  assert.equal(
-    sameSiteForDeployment(
-      config(true, "https://lynky.example", "https://lynky.example")
-    ),
-    "strict"
-  );
-});
-
-test("production split-origin uses SameSite=None", () => {
-  assert.equal(
-    sameSiteForDeployment(
-      config(
-        true,
-        "https://short-lynky.example",
-        "https://lynky.example"
-      )
-    ),
-    "none"
-  );
-});
-
-test("invalid production origins fail closed to SameSite=None", () => {
-  assert.equal(
-    sameSiteForDeployment(config(true, "not a url", "also not a url")),
-    "none"
-  );
-});
 
 test("CSRF tokens compare only on an exact, non-empty match", () => {
   const token = "a".repeat(43);

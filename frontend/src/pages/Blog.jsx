@@ -439,7 +439,7 @@ const Blog = () => {
       >
         <p>
           A link row contains the encrypted destination, the keyed `urlHash`, the
-          `codeHash`, the per-row `codeSalt`, aggregate visit counters, timestamps,
+          `codeHash`, the per-row `codeSalt`, timestamps,
           and `expiresAt`. The destination is encrypted with AES-256-GCM; the
           redirect path decrypts it only in memory when serving the request. This
           deployment is configured for a three-day expiry.
@@ -473,8 +473,7 @@ const Blog = () => {
             >
               <li>Encrypted destination (`AES-256-GCM`)</li>
               <li>Keyed `urlHash`, `codeHash`, and `codeSalt`</li>
-              <li>Aggregate `visitCount` / `lastVisitedAt`</li>
-              <li>Global link, redirect, and click totals</li>
+              <li>Global link and successful redirect totals</li>
               <li>Route-level metrics and error records</li>
               <li>Encrypted monthly snapshots and Sysadmin state</li>
             </ul>
@@ -503,7 +502,7 @@ const Blog = () => {
 
         <p>
           With stream metrics enabled, Redis briefly queues request outcomes
-          and click deltas. A signed QStash job runs every hour, groups
+          and successful redirect counts. A signed QStash job runs every hour, groups
           the entries, and writes the rollups to MongoDB. The batch receipt
           and the counter updates commit together. The worker removes stream
           entries after the commit, so a lost acknowledgement can be retried
@@ -515,8 +514,8 @@ const Blog = () => {
         <p>
           Sysadmin opens on the current UTC month. Older months remain available
           in MongoDB without automatic expiry. The encrypted snapshots
-          contain successful generations, new records, redirects, cache hits
-          and misses, request totals, errors, latency, resource peaks, and the
+          contain successful generations, new records, redirects, cache hits,
+          recorded HTTP errors, resource peaks, and the
           recorded per-key monthly limit. Generation includes reused links.
           Older months can have gaps where a metric was not yet collected.
         </p>
@@ -535,7 +534,7 @@ const Blog = () => {
           rows={[
             [
               "Links",
-              "Cleaned destination, URL and code hashes, salt, expiry, and aggregate visits.",
+              "Cleaned destination, URL and code hashes, salt, timestamps, and expiry.",
               "AES-256-GCM destination and keyed lookup hashes. Legacy rows can carry an older code field.",
               "Three days by default. Re-shortening an active link can refresh its expiry.",
             ],
@@ -565,13 +564,13 @@ const Blog = () => {
             ],
             [
               "Global stats",
-              "Lifetime link, redirect, and click counts.",
+              "Lifetime links created and successful redirects.",
               "Aggregate counters in a single record.",
               "No automatic expiry.",
             ],
             [
               "Minute and hour metrics",
-              "Request, status, cache, and latency counters. Minute data can include development runtime samples.",
+              "HTTP error and cache counters. Confirmed missing links skip accounting. Minute data can include development runtime samples.",
               "Aggregate fields keyed by route and time window.",
               "Seven days for minute data and 90 days for hourly data.",
             ],
@@ -655,8 +654,8 @@ const Blog = () => {
             limit. Creation and reuse clear cached entries for the code.
           </TrailPoint>
           <TrailPoint number="03" title="After the response">
-            With stream metrics enabled, one append carries the click outcome
-            and request metrics together. Nearby requests on the same
+            With stream metrics enabled, one append carries request metrics and marks
+            successful redirects. Nearby requests on the same
             instance can share an append.
           </TrailPoint>
           <TrailPoint number="04" title="What the visitor sees">
@@ -702,7 +701,7 @@ const Blog = () => {
             ["/ready", "Checks compiled rules, blocklist state, and MongoDB connection state. It can stay green while writes fail.", "not cached"],
             ["/api/v1/ping", "Lightweight reachability or keep-warm check.", "not cached"],
             ["/api/v1/status", "Online flag, API key length, and lifetime count of new links.", "CDN 5s"],
-            ["/api/v1/stats", "Public aggregate click and link totals.", "CDN 30s"],
+            ["/api/v1/stats", "Public totals for links created and successful redirects.", "CDN 30s"],
             ["404 / 410", "Resolver error. The short-link page shows its not-found view.", "no-store"],
             ["200 resolve", "Validated destination for the short-link page.", "no-store"],
           ].map(([endpoint, meaning, cache]) => (
@@ -811,7 +810,7 @@ const Blog = () => {
           has its own budget and authentication throttles. In the local fixture,
           a warm redirect used two Redis commands with stream metrics on.
           The first incremented the shared hourly counter. The second queued
-          the click outcome and request metrics. The counter key gets its
+          the successful redirect and its request metrics. The counter key gets its
           expiry once per hour bucket, and the link lookup uses Runtime Cache.
         </p>
 

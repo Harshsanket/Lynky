@@ -1,6 +1,5 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { createPasswordHash } from "../src/utils/admin-password.js";
 
 const baseMongoUri = process.env.TEST_MONGODB_URI;
 const testMongoUri = baseMongoUri
@@ -16,8 +15,6 @@ process.env.MONGODB_URI =
 process.env.ENCRYPTION_KEY = "test-encryption-key-0123456789abcdef";
 process.env.PUBLIC_URL = "https://lynky.test";
 process.env.EXPIRATION_DAYS = "30";
-process.env.SYSADMIN_USERNAME = "ops.a";
-process.env.SYSADMIN_PASSWORD_HASH = createPasswordHash("CorrectHorse1!");
 
 const mongoose = (await import("mongoose")).default;
 const { connectDatabase } = await import(
@@ -27,12 +24,10 @@ const { MemoryCacheStore, setCacheStoreForTests } = await import(
   "../service/redis.client.js"
 );
 const { ApiKey } = await import("../models/api-key.models.js");
-const { AdminSession } = await import(
-  "../models/admin-session.models.js"
-);
+const { SysadminAccount } = await import("../models/sysadmin-auth.models.js");
+const { seedAdminSession } = await import("./fixtures/sysadmin-session.js");
 const {
   ADMIN_SESSION_COOKIE,
-  loginAdmin,
 } = await import("../service/admin-auth.service.js");
 const {
   adminApiKeysController,
@@ -46,7 +41,7 @@ const {
 setCacheStoreForTests(new MemoryCacheStore());
 
 const run = testMongoUri ? test : test.skip;
-let session: Awaited<ReturnType<typeof loginAdmin>>;
+let session: Awaited<ReturnType<typeof seedAdminSession>>;
 
 const fakeResponse = () => {
   const res: any = {
@@ -69,7 +64,7 @@ const fakeResponse = () => {
 
 const fakeRequest = (
   options: {
-    session?: Awaited<ReturnType<typeof loginAdmin>>;
+    session?: Awaited<ReturnType<typeof seedAdminSession>>;
     csrf?: string;
     body?: Record<string, unknown>;
     params?: Record<string, string>;
@@ -83,6 +78,8 @@ const fakeRequest = (
 
   return {
     headers,
+    cookies: options.session ? { [ADMIN_SESSION_COOKIE]: options.session.sessionId } : {},
+    get(name: string) { return this.header(name); },
     body: options.body ?? {},
     params: options.params ?? {},
     ip: "127.0.0.1",
@@ -101,15 +98,15 @@ before(async () => {
   if (!testMongoUri) return;
 
   await connectDatabase();
-  await AdminSession.deleteMany({});
-  session = await loginAdmin("ops.a", "CorrectHorse1!", "127.0.0.1");
+  await SysadminAccount.deleteMany({});
+  session = await seedAdminSession();
 });
 
 after(async () => {
   if (!testMongoUri) return;
 
   await ApiKey.deleteMany({ label: /^admin-api-key-test/ });
-  await AdminSession.deleteMany({});
+  await SysadminAccount.deleteMany({});
   await mongoose.disconnect();
 });
 

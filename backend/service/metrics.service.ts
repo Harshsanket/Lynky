@@ -12,7 +12,7 @@ import { getCacheStore, type RecordMinuteMetricsInput } from "./redis.client.js"
 import { deliverCounterBatch } from "./counter-batch.service.js";
 import { flushDueClicks } from "./click-accounting.service.js";
 import { env } from "../src/config/env.js";
-import { enqueueMetricEvent, type StreamMetricEvent } from "./metric-stream.service.js";
+import { enqueueMetricEvent } from "./metric-stream.service.js";
 import { isMetricsPaused } from "./redis-quota.service.js";
 import { getRolledUpStatsSnapshot, markMetricsIncomplete } from "./stats.service.js";
 import { logWarn } from "./logger.js";
@@ -26,11 +26,6 @@ import {
 
 export interface RequestMetricFields {
   cacheHit: number;
-  cacheMiss: number;
-  redisHit: number;
-  redisMiss: number;
-  mongoCalls: number;
-  redisCalls: number;
   authFailures: number;
   shortCodeExhausted: number;
   linksGenerated: number;
@@ -40,11 +35,6 @@ export interface RequestMetricFields {
 
 export const emptyRequestMetrics = (): RequestMetricFields => ({
   cacheHit: 0,
-  cacheMiss: 0,
-  redisHit: 0,
-  redisMiss: 0,
-  mongoCalls: 0,
-  redisCalls: 0,
   authFailures: 0,
   shortCodeExhausted: 0,
   linksGenerated: 0,
@@ -165,46 +155,48 @@ export const applyMetricRollup = async (
   epoch: number, route: string, values: Record<string, string>, session: ClientSession
 ): Promise<void> => {
   const inc = rollupInc(values);
-  if (Object.keys(inc).length === 0) return;
   const windowStart = new Date(epoch * MINUTE_MS);
-  const base = { windowStart, route };
+  if (Object.keys(inc).length > 0) {
+    const base = { windowStart, route };
 
-  await MetricsMinute.findOneAndUpdate(
-    base,
-    {
-      ...rollupUpdate(values, inc),
-      $setOnInsert: {
-        expireAt: new Date(windowStart.getTime() + MINUTE_TTL_MS),
+    await MetricsMinute.findOneAndUpdate(
+      base,
+      {
+        ...rollupUpdate(values, inc),
+        $setOnInsert: {
+          expireAt: new Date(windowStart.getTime() + MINUTE_TTL_MS),
+        },
       },
-    },
-    { upsert: true, session }
-  );
+      { upsert: true, session }
+    );
 
-  const hourStart = bucketStart(windowStart, "hour");
+    const hourStart = bucketStart(windowStart, "hour");
 
-  await MetricsHour.findOneAndUpdate(
-    { windowStart: hourStart, route },
-    {
-      ...rollupUpdate(values, inc),
-      $setOnInsert: {
-        expireAt: new Date(hourStart.getTime() + HOUR_TTL_MS),
+    await MetricsHour.findOneAndUpdate(
+      { windowStart: hourStart, route },
+      {
+        ...rollupUpdate(values, inc),
+        $setOnInsert: {
+          expireAt: new Date(hourStart.getTime() + HOUR_TTL_MS),
+        },
       },
-    },
-    { upsert: true, session }
-  );
+      { upsert: true, session }
+    );
 
-  await MetricsDaily.findOneAndUpdate(
-    { windowStart: bucketStart(windowStart, "day"), route },
-    rollupUpdate(values, inc),
-    { upsert: true, session }
-  );
+    await MetricsDaily.findOneAndUpdate(
+      { windowStart: bucketStart(windowStart, "day"), route },
+      rollupUpdate(values, inc),
+      { upsert: true, session }
+    );
+  }
 
-  await recordMonthlyMetrics(windowStart, route, {
+  const monthly = {
     ...inc,
     ...rollupInc(values, LINK_HISTORY_FIELDS),
     ...(values.minMs !== undefined ? { minMs: Number(values.minMs) } : {}),
     ...(values.maxMs !== undefined ? { maxMs: Number(values.maxMs) } : {}),
-  }, session);
+  };
+  if (Object.keys(monthly).length > 0) await recordMonthlyMetrics(windowStart, route, monthly, session);
 };
 
 const flushOneMinute = async (epoch: number): Promise<void> => {
@@ -279,8 +271,6 @@ const metricWrites = new Map<string, { input: RecordMinuteMetricsInput; saved: P
 const queueMetricWrite = (input: RecordMinuteMetricsInput): Promise<void> => {
   const queued = metricWrites.get(input.key);
   if (queued) {
-    queued.input.maxDurationMs = Math.max(queued.input.maxDurationMs ?? queued.input.durationMs, input.durationMs);
-    queued.input.durationMs = Math.min(queued.input.durationMs, input.durationMs);
     for (const [field, delta] of Object.entries(input.fields)) {
       queued.input.fields[field] = (queued.input.fields[field] ?? 0) + delta;
     }
@@ -333,11 +323,6 @@ const recordErrorLog = async (
   }
 };
 
-/**
- * Record one request in the current minute bucket. The bucket is flushed into
- * Mongo by later requests; there is intentionally no per-request Mongo write
- * for successful requests.
- */
 export const markRoutineAdminSuccess = (res: Response): void => {
   res.locals.routineAdminSuccess = true;
 };
@@ -345,75 +330,54 @@ export const markRoutineAdminSuccess = (res: Response): void => {
 export const isRoutineAdminSuccess = (res: Response): boolean =>
   res.locals.routineAdminSuccess === true && res.statusCode >= 200 && res.statusCode < 300;
 
+const flushLegacyMetrics = async (): Promise<void> => {
+  if (env.METRICS_MODE === "legacy") await Promise.all([flushOldMetrics(), flushDueClicks()]);
+};
+
 export const recordRequestMetrics = async (
   req: Request,
-  res: Response,
-  durationMs: number
+  res: Response
 ): Promise<void> => {
   if (isRoutineAdminSuccess(res) || res.locals.skipRedisRequestMetrics) return;
+
+  const fields: Record<string, number> = {};
+  if (res.statusCode >= 500) fields.status5xx = 1;
+  else if (res.statusCode === 429) fields.status429 = 1;
+  else if (res.statusCode >= 400) fields.status4xx = 1;
+
+  const metrics = res.locals.metrics as RequestMetricFields | undefined;
+  for (const [field, amount] of Object.entries(metrics ?? {})) {
+    if (amount > 0) fields[field] = amount;
+  }
+  const hasMetrics = res.locals.successfulRedirect === true || Object.keys(fields).length > 0;
   if (res.locals.metricsSuppressed || isMetricsPaused()) {
-    markMetricsIncomplete();
+    if (hasMetrics) markMetricsIncomplete();
     return;
   }
+  // Legacy mode drains earlier buckets on later traffic, even when the
+  // current response contributes no metrics of its own.
+  if (!hasMetrics) return flushLegacyMetrics();
 
   const route = requestRouteLabel(req);
   const recordedAt = Date.now();
   const epoch = minuteEpoch(new Date(recordedAt));
-  const metrics = (res.locals.metrics as RequestMetricFields | undefined) ??
-    emptyRequestMetrics();
-
   try {
-    const key = minuteKey(epoch, route);
-    const roundedDuration = Math.round(durationMs);
-    const fields: Record<string, number> = {
-      requests: 1,
-      latencyCount: 1,
-    };
-
-    if (roundedDuration > 0) {
-      fields.latencySum = roundedDuration;
-    }
-
-    if (res.statusCode >= 200 && res.statusCode < 400) {
-      fields.success = 1;
-    } else {
-      fields.failed = 1;
-    }
-
-    if (res.statusCode >= 500) {
-      fields.status5xx = 1;
-      fields.errorCount = 1;
-    } else if (res.statusCode === 429) {
-      fields.status429 = 1;
-    } else if (res.statusCode >= 400) {
-      fields.status4xx = 1;
-    }
-
-    for (const [field, amount] of Object.entries(metrics)) {
-      if (amount > 0) {
-        fields[field] = (fields[field] ?? 0) + amount;
-      }
-    }
-
     if (env.METRICS_MODE === "stream") {
-      const click = res.locals.redirectClick as StreamMetricEvent["click"];
       await enqueueMetricEvent({
         epoch,
         recordedAt,
         route,
-        durationMs: roundedDuration,
         fields,
-        ...(click ? { click } : {}),
+        ...(res.locals.successfulRedirect ? { click: { success: true, codeHash: null } } : {}),
       });
     } else {
       await queueMetricWrite({
-        key,
+        key: minuteKey(epoch, route),
         pendingKey: pendingMinutesKey,
         routesKey: minuteRoutesKey(epoch),
         ttlSeconds: METRIC_TTL_SECONDS,
         epoch: String(epoch),
         route,
-        durationMs: roundedDuration,
         fields,
       });
     }
@@ -426,7 +390,7 @@ export const recordRequestMetrics = async (
   }
 
   await recordErrorLog(res, route);
-  if (env.METRICS_MODE === "legacy") await Promise.all([flushOldMetrics(), flushDueClicks()]);
+  await flushLegacyMetrics();
 };
 
 export const metricsMiddleware = (
@@ -435,16 +399,10 @@ export const metricsMiddleware = (
   next: () => void
 ): void => {
   res.locals.metrics = emptyRequestMetrics();
-  const startedAt = performance.now();
 
   res.on("finish", () => {
     runInBackground(
-      () =>
-        recordRequestMetrics(
-          req,
-          res,
-          performance.now() - startedAt
-        ),
+      () => recordRequestMetrics(req, res),
       {
         event: "metrics_background_failed",
         errorCode: "metrics_background_failed",
@@ -456,12 +414,6 @@ export const metricsMiddleware = (
   next();
 };
 
-export interface LatencySummary {
-  avgMs: number;
-  minMs: number;
-  maxMs: number;
-}
-
 export interface DashboardMetrics {
   monthlyMetrics: Awaited<ReturnType<typeof getMonthlyMetrics>>;
   stats: Awaited<ReturnType<typeof getRolledUpStatsSnapshot>>;
@@ -472,47 +424,9 @@ export interface DashboardMetrics {
   errors: Array<Record<string, any>>;
   cache: {
     cacheHit: number;
-    cacheMiss: number;
-    redisHit: number;
-    redisMiss: number;
   };
   shortCodeExhausted: number;
-  latency: {
-    create: LatencySummary;
-    redirect: LatencySummary;
-  };
 }
-
-const CREATE_ROUTES = new Set([
-  "/api/v1/urls",
-  "/api/v1/api/urls",
-]);
-const REDIRECT_ROUTES = new Set(["/:code", "/api/v1/r/:code"]);
-
-const summarizeLatency = (
-  entries: Array<Record<string, any>>
-): LatencySummary => {
-  let sum = 0;
-  let count = 0;
-  let min = Infinity;
-  let max = 0;
-
-  for (const entry of entries) {
-    sum += entry.latencySum ?? 0;
-    count += entry.latencyCount ?? 0;
-
-    if ((entry.latencyCount ?? 0) > 0) {
-      min = Math.min(min, entry.minMs ?? 0);
-      max = Math.max(max, entry.maxMs ?? 0);
-    }
-  }
-
-  return {
-    avgMs: count > 0 ? Math.round((sum / count) * 100) / 100 : 0,
-    minMs: count > 0 ? min : 0,
-    maxMs: count > 0 ? max : 0,
-  };
-};
 
 export const getDashboardMetrics = async (): Promise<DashboardMetrics> => {
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
@@ -541,15 +455,7 @@ export const getDashboardMetrics = async (): Promise<DashboardMetrics> => {
     .lean();
   const errors = await listErrors(100);
 
-  const cache = hourly.reduce(
-    (acc, entry) => ({
-      cacheHit: acc.cacheHit + (entry.cacheHit ?? 0),
-      cacheMiss: acc.cacheMiss + (entry.cacheMiss ?? 0),
-      redisHit: acc.redisHit + (entry.redisHit ?? 0),
-      redisMiss: acc.redisMiss + (entry.redisMiss ?? 0),
-    }),
-    { cacheHit: 0, cacheMiss: 0, redisHit: 0, redisMiss: 0 }
-  );
+  const cache = { cacheHit: hourly.reduce((sum, entry) => sum + (entry.cacheHit ?? 0), 0) };
   const shortCodeExhausted = hourly.reduce(
     (sum, entry) => sum + (entry.shortCodeExhausted ?? 0),
     0
@@ -565,14 +471,6 @@ export const getDashboardMetrics = async (): Promise<DashboardMetrics> => {
     errors,
     cache,
     shortCodeExhausted,
-    latency: {
-      create: summarizeLatency(
-        hourly.filter((entry) => CREATE_ROUTES.has(entry.route))
-      ),
-      redirect: summarizeLatency(
-        hourly.filter((entry) => REDIRECT_ROUTES.has(entry.route))
-      ),
-    },
   };
 };
 

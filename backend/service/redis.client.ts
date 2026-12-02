@@ -2,6 +2,7 @@ import type { Redis } from "@upstash/redis";
 import { env } from "../src/config/env.js";
 import { getUpstashRedis } from "../lib/redis.js";
 import { logInfo, logWarn } from "./logger.js";
+import { canUseRedis } from "./redis-quota.service.js";
 
 /**
  * Small cache-store contract shared by the Upstash implementation and the
@@ -20,21 +21,10 @@ export type CachePipelineCommand =
  * set is rejected before Redis is touched.
  */
 export const MINUTE_METRIC_FIELDS = [
-  "requests",
-  "latencySum",
-  "latencyCount",
-  "success",
-  "failed",
   "status4xx",
   "status5xx",
   "status429",
-  "errorCount",
   "cacheHit",
-  "cacheMiss",
-  "redisHit",
-  "redisMiss",
-  "mongoCalls",
-  "redisCalls",
   "authFailures",
   "shortCodeExhausted",
   "linksGenerated",
@@ -51,8 +41,6 @@ export interface RecordMinuteMetricsInput {
   ttlSeconds: number;
   epoch: string;
   route: string;
-  durationMs: number;
-  maxDurationMs?: number;
   fields: Record<string, number>;
 }
 
@@ -85,15 +73,6 @@ export const validateMinuteMetricsInput = (
     input.ttlSeconds <= 0
   ) {
     throw new Error("invalid minute metric ttl");
-  }
-
-  if (
-    !Number.isInteger(input.durationMs) ||
-    input.durationMs < 0 ||
-    (input.maxDurationMs !== undefined &&
-      (!Number.isInteger(input.maxDurationMs) || input.maxDurationMs < input.durationMs))
-  ) {
-    throw new Error("invalid minute metric duration");
   }
 
   for (const [field, delta] of Object.entries(
@@ -129,7 +108,7 @@ export interface CacheStore {
   getHashAndDelete(key: string): Promise<Record<string, string>>;
   claimCounterBatch(key: string, id: string): Promise<Record<string, string>>;
   acknowledgeCounterBatch(key: string, id: string, options?: CounterBatchAcknowledgement): Promise<void>;
-  recordClicks(input: ClickCounterInput): Promise<string[]>;
+  recordSuccessfulRedirect(input: ClickCounterInput): Promise<boolean>;
   dueClicks(key: string, now: number, limit: number): Promise<string[]>;
   hIncrBy(key: string, field: string, delta: number): Promise<number>;
   setNx(key: string, value: string, ttlSeconds: number): Promise<boolean>;
@@ -161,9 +140,8 @@ interface CounterBatchAcknowledgement {
 }
 
 interface ClickCounterInput {
-  keys: string[];
+  key: string;
   dueKey: string;
-  success: boolean;
   now: number;
   intervalMs: number;
   threshold: number;
@@ -460,23 +438,18 @@ export class MemoryCacheStore implements CacheStore {
     }
   }
 
-  async recordClicks(input: ClickCounterInput): Promise<string[]> {
+  async recordSuccessfulRedirect(input: ClickCounterInput): Promise<boolean> {
     const due = this.clickDue.get(input.dueKey) ?? new Map<string, number>();
     this.clickDue.set(input.dueKey, due);
-    return input.keys.filter((key) => {
-      const entry = this.getEntry(key);
-      const hash = entry?.value instanceof Map ? entry.value : new Map<string, string>();
-      const attempts = Number(hash.get("attempts") ?? 0) + 1;
-      const outcome = input.success ? "success" : "failed";
-      const startedAt = Number(hash.get("startedAtMs") ?? input.now);
-      hash.set("startedAtMs", String(startedAt));
-      hash.set("lastVisitedAtMs", String(input.now));
-      hash.set("attempts", String(attempts));
-      hash.set(outcome, String(Number(hash.get(outcome) ?? 0) + 1));
-      if (!due.has(key)) due.set(key, startedAt + input.intervalMs);
-      this.setEntry(key, hash, input.ttlSeconds);
-      return attempts >= input.threshold || startedAt + input.intervalMs <= input.now;
-    });
+    const entry = this.getEntry(input.key);
+    const hash = entry?.value instanceof Map ? entry.value : new Map<string, string>();
+    const successes = Number(hash.get("success") ?? 0) + 1;
+    const startedAt = Number(hash.get("startedAtMs") ?? input.now);
+    hash.set("startedAtMs", String(startedAt));
+    hash.set("success", String(successes));
+    if (!due.has(input.key)) due.set(input.key, startedAt + input.intervalMs);
+    this.setEntry(input.key, hash, input.ttlSeconds);
+    return successes >= input.threshold || startedAt + input.intervalMs <= input.now;
   }
 
   async dueClicks(key: string, now: number, limit: number): Promise<string[]> {
@@ -600,8 +573,6 @@ export class MemoryCacheStore implements CacheStore {
     for (const [field, delta] of Object.entries(input.fields)) {
       hash.set(field, String(Number(hash.get(field) ?? 0) + delta));
     }
-    hash.set("minMs", String(Math.min(Number(hash.get("minMs") ?? Infinity), input.durationMs)));
-    hash.set("maxMs", String(Math.max(Number(hash.get("maxMs") ?? 0), input.maxDurationMs ?? input.durationMs)));
     this.setEntry(input.key, hash, input.ttlSeconds);
     for (const [key, member] of [[input.pendingKey, input.epoch], [input.routesKey, input.route]] as const) {
       const previous = this.getEntry(key)?.value;
@@ -663,18 +634,8 @@ const RECORD_MINUTE_METRICS_SCRIPT =
   "local ttl = tonumber(ARGV[1]); " +
   "local epoch = ARGV[2]; " +
   "local route = ARGV[3]; " +
-  "local duration = tonumber(ARGV[4]); " +
-  "local maxDuration = tonumber(ARGV[5]); " +
-  "for i = 6, #ARGV, 2 do " +
+  "for i = 4, #ARGV, 2 do " +
   "redis.call('HINCRBY', KEYS[1], ARGV[i], ARGV[i + 1]); " +
-  "end; " +
-  "local min = redis.call('HGET', KEYS[1], 'minMs'); " +
-  "local max = redis.call('HGET', KEYS[1], 'maxMs'); " +
-  "if not min or duration < tonumber(min) then " +
-  "redis.call('HSET', KEYS[1], 'minMs', duration); " +
-  "end; " +
-  "if not max or maxDuration > tonumber(max) then " +
-  "redis.call('HSET', KEYS[1], 'maxMs', maxDuration); " +
   "end; " +
   "redis.call('EXPIRE', KEYS[1], ttl); " +
   "redis.call('SADD', KEYS[2], epoch); " +
@@ -705,22 +666,18 @@ const ACK_COUNTER_BATCH = `
   return 1
 `;
 
-const RECORD_CLICKS = `
-  local ready = {}
-  local now, interval, threshold = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
-  for i = 2, #KEYS do
-    local key = KEYS[i]
-    redis.call('HSETNX', key, 'startedAtMs', ARGV[1])
-    local started = tonumber(redis.call('HGET', key, 'startedAtMs'))
-    local attempts = redis.call('HINCRBY', key, 'attempts', 1)
-    redis.call('HINCRBY', key, ARGV[4], 1)
-    redis.call('HSET', key, 'lastVisitedAtMs', ARGV[1])
-    redis.call('EXPIRE', key, ARGV[5])
-    redis.call('ZADD', KEYS[1], 'NX', started + interval, ARGV[i + 4])
-    if attempts >= threshold or started + interval <= now then table.insert(ready, ARGV[i + 4]) end
-  end
-  return ready
+const RECORD_SUCCESSFUL_REDIRECT = `
+  redis.call('HSETNX', KEYS[2], 'startedAtMs', ARGV[1])
+  local started = tonumber(redis.call('HGET', KEYS[2], 'startedAtMs'))
+  local due = started + tonumber(ARGV[2])
+  local successes = redis.call('HINCRBY', KEYS[2], 'success', 1)
+  redis.call('EXPIRE', KEYS[2], ARGV[4])
+  redis.call('ZADD', KEYS[1], 'NX', due, ARGV[5])
+  if successes >= tonumber(ARGV[3]) or due <= tonumber(ARGV[1]) then return 1 end
+  return 0
 `;
+
+const REDIS_HEALTH_TTL_MS = 10_000;
 
 /**
  * Upstash REST store. Disabling automatic deserialization keeps all values as
@@ -892,12 +849,13 @@ class UpstashCacheStore
     await this.client.eval(ACK_COUNTER_BATCH, keys.map(prefixed), args);
   }
 
-  async recordClicks(input: ClickCounterInput): Promise<string[]> {
-    return this.client.eval<string[], string[]>(RECORD_CLICKS,
-      [input.dueKey, ...input.keys].map(prefixed), [
+  async recordSuccessfulRedirect(input: ClickCounterInput): Promise<boolean> {
+    const ready = await this.client.eval<string[], number>(RECORD_SUCCESSFUL_REDIRECT,
+      [input.dueKey, input.key].map(prefixed), [
         String(input.now), String(input.intervalMs), String(input.threshold),
-        input.success ? "success" : "failed", String(input.ttlSeconds), ...input.keys,
+        String(input.ttlSeconds), input.key,
       ]);
+    return ready === 1;
   }
 
   async dueClicks(key: string, now: number, limit: number): Promise<string[]> {
@@ -955,8 +913,6 @@ class UpstashCacheStore
       String(input.ttlSeconds),
       input.epoch,
       input.route,
-      String(input.durationMs),
-      String(input.maxDurationMs ?? input.durationMs),
     ];
 
     for (const [field, delta] of Object.entries(input.fields)) {
@@ -1054,8 +1010,19 @@ class UpstashCacheStore
     };
   }
 
-  async ping(): Promise<void> {
-    await this.client.ping();
+  // The REST client bounds each request to 1.5s. Share its result (including
+  // failure) across startup and readiness polls for this instance.
+  private healthProbe?: { expiresAt: number; result: Promise<void> };
+
+  ping(): Promise<void> {
+    const now = Date.now();
+    if (!this.healthProbe || now >= this.healthProbe.expiresAt) {
+      const result = this.client.ping().then((reply) => {
+        if (reply !== "PONG") throw new Error("Unexpected Redis PING response");
+      });
+      this.healthProbe = { expiresAt: now + REDIS_HEALTH_TTL_MS, result };
+    }
+    return this.healthProbe.result;
   }
 }
 
@@ -1090,16 +1057,20 @@ export const getMetricMaintenanceStore =
     return cache instanceof UpstashCacheStore ? cache : null;
   };
 
-export const getCacheStatus = (): {
+export const getCacheStatus = async (): Promise<{
   configured: boolean;
   available: boolean;
   mode: "redis" | "memory";
-} => {
-  if (store instanceof UpstashCacheStore) {
-    return { configured: true, available: true, mode: "redis" };
+}> => {
+  const cache = getCacheStore();
+  if (!(cache instanceof UpstashCacheStore)) {
+    return { configured: false, available: true, mode: "memory" };
   }
 
-  return { configured: false, available: true, mode: "memory" };
+  // An open circuit overrides even a recent successful PING. Check it
+  // again after the probe in case a concurrent request observed an outage.
+  const available = canUseRedis() && await cache.ping().then(canUseRedis, () => false);
+  return { configured: true, available, mode: "redis" };
 };
 
 export const initializeCache = async (): Promise<void> => {

@@ -6,7 +6,6 @@ process.env.MONGODB_URI = "mongodb://127.0.0.1:1/lynky-test";
 process.env.ENCRYPTION_KEY = "test-encryption-key-0123456789abcdef";
 process.env.PUBLIC_URL = "https://lynky.test";
 process.env.EXPIRATION_DAYS = "30";
-process.env.GLOBAL_RATE_LIMIT_PER_HOUR = "1000";
 
 const { default: app } = await import("../src/app.js");
 const { LINK_TOO_LARGE_MESSAGE } = await import(

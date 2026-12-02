@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ClientSession } from "mongoose";
 import { env } from "../src/config/env.js";
-import { Link, linkCodeHashFilter } from "../models/link.models.js";
 import { Stats } from "../models/stats.models.js";
 import { flushDueClicks } from "./click-accounting.service.js";
 import { commitStreamBatches, expireStreamReceipts } from "./counter-batch.service.js";
@@ -19,34 +18,26 @@ const BATCH_LIMIT = 96;
 let lastCleanupHour = -1;
 
 const applyStreamRollups = async (batches: StreamMetricBatch[], session: ClientSession): Promise<void> => {
-  const groups = new Map<string, { epoch: number; route: string; values: Record<string, number> & { minMs: number; maxMs: number } }>();
-  const visits = new Map<string, { count: number; lastAt: number }>();
+  const groups = new Map<string, { epoch: number; route: string; values: Record<string, number> }>();
   let success = 0;
-  let failed = 0;
 
   for (const batch of batches) {
     for (const event of batch.events) {
       const key = `${event.epoch}:${event.route}`;
       let group = groups.get(key);
       if (!group) {
-        group = { epoch: event.epoch, route: event.route, values: { minMs: event.durationMs, maxMs: event.durationMs } };
+        group = { epoch: event.epoch, route: event.route, values: {} };
         groups.set(key, group);
       }
-      group.values.minMs = Math.min(group.values.minMs, event.durationMs);
-      group.values.maxMs = Math.max(group.values.maxMs, event.durationMs);
+      if (event.durationMs !== undefined) {
+        group.values.minMs = Math.min(group.values.minMs ?? event.durationMs, event.durationMs);
+        group.values.maxMs = Math.max(group.values.maxMs ?? event.durationMs, event.durationMs);
+      }
       for (const [field, delta] of Object.entries(event.fields)) {
         group.values[field] = (group.values[field] ?? 0) + delta;
       }
 
-      if (event.click?.success) {
-        success++;
-        const visit = visits.get(event.click.codeHash) ?? { count: 0, lastAt: 0 };
-        visit.count++;
-        visit.lastAt = Math.max(visit.lastAt, event.recordedAt);
-        visits.set(event.click.codeHash, visit);
-      } else if (event.click) {
-        failed++;
-      }
+      if (event.click?.success) success++;
     }
   }
 
@@ -55,18 +46,8 @@ const applyStreamRollups = async (batches: StreamMetricBatch[], session: ClientS
       Object.fromEntries(Object.entries(values).map(([key, value]) => [key, String(value)])), session);
   }
 
-  if (visits.size) {
-    await Link.bulkWrite(Array.from(visits, ([codeHash, visit]) => ({
-      updateOne: {
-        filter: linkCodeHashFilter(codeHash),
-        update: { $inc: { visitCount: visit.count }, $max: { lastVisitedAt: new Date(visit.lastAt) } },
-      },
-    })), { session });
-  }
-
   await Stats.updateOne({ key: "global" }, {
-    $inc: { totalClicksAttempts: success + failed, totalClicksSuccess: success,
-      totalClicksFailed: failed, totalRedirects: success },
+    ...(success > 0 ? { $inc: { totalRedirects: success } } : {}),
     $set: { metricsRolledUpAt: new Date() },
   }, { upsert: true, session });
 };

@@ -97,28 +97,6 @@ test("loads artifacts and matches blocklist hosts", () => {
   fs.rmSync(outDir, { recursive: true, force: true });
 });
 
-test("loads the sorted-hash fallback index", () => {
-  const outDir = temporaryDir();
-  const result = compileConfig({
-    root: fixtureRoot,
-    outDir,
-    indexKind: "sorted",
-    builtAt: "2026-01-01T00:00:00.000Z",
-  });
-  const blocklist = loadBlocklistEngine(outDir, result.manifest);
-
-  assert.equal(
-    blocklist.check(new URL("https://sub.blocked.example/path")).blocked,
-    true
-  );
-  assert.equal(
-    blocklist.check(new URL("https://example.com/path")).blocked,
-    false
-  );
-
-  fs.rmSync(outDir, { recursive: true, force: true });
-});
-
 test("rejects a tampered JSON artifact", () => {
   const outDir = temporaryDir();
 

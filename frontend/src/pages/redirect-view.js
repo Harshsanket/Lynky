@@ -1,5 +1,6 @@
 import { api } from "../api/client.api.js";
 import { loadTurnstileScript } from "../lib/turnstile.js";
+import { beginMissingLinkVisit, forgetMissingLink, checkAfterVerification, rememberConfirmedMiss } from "../lib/missing-links.js";
 import "./redirect.css";
 
 const siteKey = (import.meta.env.VITE_TURNSTILE_REDIRECT_SITE_KEY ?? "").trim();
@@ -45,14 +46,10 @@ export function mountRedirect(root, code) {
     home.hidden = state !== "missing";
   }
 
-  function verify() {
-    stopAttempt();
-    if (verificationUnavailable) {
-      show("Could not open this link", "Verification is temporarily unavailable.", "error");
-      return;
-    }
+  const showMissing = () => show("This link went missing.", "The short link is unavailable or expired.", "missing");
 
-    show("Checking this link");
+  async function verify() {
+    stopAttempt();
     const controller = new AbortController();
     const { signal } = controller;
     const startedAt = performance.now();
@@ -64,15 +61,57 @@ export function mountRedirect(root, code) {
       controller.abort();
       if (widgetId !== undefined) turnstile.remove(widgetId);
     };
+    function showCooldown(deadline) {
+      const retryTime = new Date(deadline).toLocaleTimeString();
+      show("This link is on cooldown", `You can check this link again at ${retryTime}.`, "missing");
+      const timer = setTimeout(() => {
+        show("You can retry this link", "Check whether the link is available now.", "missing");
+        retry.hidden = false;
+      }, Math.max(0, deadline - Date.now()));
+      signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+    }
+
+    const { cached, challenge, cooldownUntil } = await beginMissingLinkVisit(code);
+    if (signal.aborted) return;
+    if (cooldownUntil) {
+      showCooldown(cooldownUntil);
+      return;
+    }
+    if (cached && !challenge) {
+      showMissing();
+      return;
+    }
+    if (verificationUnavailable || (challenge && !siteKey)) {
+      show("Could not open this link", "Verification is temporarily unavailable.", "error");
+      return;
+    }
+    if (challenge) show("Verify to continue", "Complete the check to retry this link.", "challenge");
+    else show("Checking this link");
+
     const fail = (message) => {
       if (signal.aborted || settled) return;
       settled = true;
       show("Could not open this link", message, "error");
     };
+    let challenged = challenge;
     const resolve = async (turnstileToken) => {
       if (signal.aborted || settled) return;
       settled = true;
+      // A challenge on a cached miss can finish locally. A destination still
+      // requires a verified POST once the miss expires.
+      const passedChallenge = challenged && Boolean(turnstileToken);
+      const current = await checkAfterVerification(code, passedChallenge);
+      if (signal.aborted) return;
+      if (current.cooldownUntil) {
+        showCooldown(current.cooldownUntil);
+        return;
+      }
+      if (current.cached) {
+        showMissing();
+        return;
+      }
       show("Checking this link");
+      const requestStart = performance.now();
       try {
         const response = await api(`/r/${encodeURIComponent(code)}`, {
           method: "POST",
@@ -95,11 +134,23 @@ export function mountRedirect(root, code) {
             // Local diagnostics cannot block navigation.
           }
         }
-        window.location.replace(destination.href);
+        await forgetMissingLink(code);
+        if (!signal.aborted) window.location.replace(destination.href);
       } catch (error) {
         if (signal.aborted) return;
         if (error?.status === 404 || error?.status === 410) {
-          show("This link went missing.", "The short link is unavailable or expired.", "missing");
+          if (error.status === 404 && error.data?.success === false && error.data.code === "short_link_missing"
+              && Number.isFinite(error.data.cacheForMs) && error.data.cacheForMs >= 0) {
+            // Deduct transit time so an older server miss never gains a new TTL.
+            const remaining = Math.min(10_000, error.data.cacheForMs) - (performance.now() - requestStart);
+            const deadline = await rememberConfirmedMiss(code, Date.now() + Math.max(0, Math.floor(remaining)), passedChallenge);
+            if (signal.aborted) return;
+            if (deadline) {
+              showCooldown(deadline);
+              return;
+            }
+          }
+          if (!signal.aborted) showMissing();
         } else {
           show("Could not open this link", error?.data?.message || "Unable to open this link. Please try again.", "error");
         }
@@ -118,13 +169,15 @@ export function mountRedirect(root, code) {
         sitekey: siteKey,
         action: "redirect",
         cData: code,
-        appearance: "interaction-only",
+        appearance: challenge ? "always" : "interaction-only",
         size: "compact",
         retry: "never",
         "refresh-expired": "manual",
         "refresh-timeout": "manual",
         "before-interactive-callback": () => {
-          if (!signal.aborted && !settled) show("Verify to continue", "Complete the check to open this link.", "challenge");
+          if (signal.aborted || settled) return;
+          challenged = true;
+          show("Verify to continue", "Complete the check to open this link.", "challenge");
         },
         callback: resolve,
         "expired-callback": () => fail("Verification expired. Please try again."),

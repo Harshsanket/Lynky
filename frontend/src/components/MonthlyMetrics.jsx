@@ -21,28 +21,14 @@ const totals = [
   ["New links", "linksCreated"],
   ["Redirects", "redirects"],
   ["Cache hits", "cacheHit"],
-  ["Cache misses", "cacheMiss"],
 ];
 
 const details = [
-  ["Requests", "requests"],
-  ["Successful responses", "success"],
-  ["Failed responses", "failed"],
   ["Client errors (4xx excluding 429)", "status4xx"],
   ["Server errors (5xx)", "status5xx"],
   ["Rate limited (429)", "status429"],
-  ["Logged errors", "errorCount"],
   ["Authentication failures", "authFailures"],
   ["Short-code exhaustion", "shortCodeExhausted"],
-  ["Redis hits", "redisHit"],
-  ["Redis misses", "redisMiss"],
-  ["Redis calls recorded", "redisCalls"],
-  ["MongoDB calls recorded", "mongoCalls"],
-  ["Latency samples", "latencyCount"],
-  ["Total recorded latency", "latencySum", "ms"],
-  ["Average latency", "avgMs", "ms"],
-  ["Minimum latency", "minMs", "ms"],
-  ["Maximum latency", "maxMs", "ms"],
   ["Peak event-loop p99", "eventLoopLagP99Ms", "ms"],
   ["Peak event-loop maximum", "eventLoopLagMaxMs", "ms"],
   ["Peak resident memory", "rssMb", "MiB"],
@@ -83,12 +69,16 @@ export default function MonthlyMetrics({ current, onExpired }) {
   };
 
   const selected = history ?? current;
+  const monthMetrics = selected?.month.metrics;
+  const cacheShare = monthMetrics?.redirects > 0 && monthMetrics.cacheHit <= monthMetrics.redirects
+    ? (100 * monthMetrics.cacheHit) / monthMetrics.redirects
+    : null;
 
   return (
     <section className="flex min-w-0 flex-col gap-4 border-t border-border pt-8" aria-labelledby="monthly-metrics-title">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 id="monthly-metrics-title" className="font-display text-2xl">Request and runtime metrics</h2>
+          <h2 id="monthly-metrics-title" className="font-display text-2xl">Link, error, and runtime metrics</h2>
           {selected && <p className="mt-1 font-mono text-xs text-ink-soft" aria-live="polite">{monthName(selected.month.month)} · UTC</p>}
         </div>
         {selected && (
@@ -119,12 +109,17 @@ export default function MonthlyMetrics({ current, onExpired }) {
                 </dd>
               </div>
             ))}
+            <div className="bg-white px-4 py-3">
+              <dt className="text-xs text-ink-soft">Redirects served from cache</dt>
+              <dd className="mt-1 font-display text-2xl tabular-nums">{cacheShare === null ? "—" : `${number.format(cacheShare)}%`}</dd>
+            </div>
           </dl>
           <div className="border-t border-border p-4 sm:p-5">
             <p className="text-sm text-ink-soft">
               Monthly limit for this period: {format(selected.month.perKeyLimit)} links per API key.
             </p>
             <p className="mt-1 text-xs text-ink-soft">Links generated includes reused links. New links counts newly stored links.</p>
+            <p className="mt-1 text-xs text-ink-soft">New HTTP error counts exclude confirmed missing short links. Earlier counts may include them.</p>
             {selected.month.hasLegacy && <p className="mt-2 text-xs text-ink-soft">This month contains partial history from older counters.</p>}
             {selected.month.trackedSince && (
               <p className="mt-2 text-xs text-ink-soft">

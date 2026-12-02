@@ -57,8 +57,6 @@ before(async () => {
       urlHash: `seed-${index}`,
       expiresAt,
       createdAt: new Date(),
-      visitCount: 0,
-      lastVisitedAt: null,
     }))
   );
 });

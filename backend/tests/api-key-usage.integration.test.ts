@@ -61,6 +61,7 @@ before(async () => {
   if (!testMongoUri) return;
 
   await connectDatabase();
+  await Link.init();
 });
 
 after(async () => {

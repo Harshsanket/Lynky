@@ -1,149 +1,85 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { createPasswordHash } from "../src/utils/admin-password.js";
+import type { Request } from "express";
 
-const testMongoUri = process.env.TEST_MONGODB_URI;
-const password = "CorrectHorseBattery1!";
+const testMongoUri = process.env.TEST_MONGODB_URI?.replace(/\/[^/?]+(\?.*)?$/, "/lynky-admin-passkey-tests$1");
+Object.assign(process.env, {
+  NODE_ENV: "test", MONGODB_URI: testMongoUri ?? "mongodb://127.0.0.1:1/lynky-auth-test",
+  ENCRYPTION_KEY: "test-encryption-key-0123456789abcdef", PUBLIC_URL: "https://lynky.test",
+  EXPIRATION_DAYS: "30", SYSADMIN_RECOVERY_PEPPER: "ab".repeat(32),
+});
 
-process.env.NODE_ENV = "test";
-process.env.MONGODB_URI =
-  testMongoUri ?? "mongodb://127.0.0.1:1/lynky-integration-skipped";
-process.env.ENCRYPTION_KEY = "test-encryption-key-0123456789abcdef";
-process.env.PUBLIC_URL = "https://lynky.test";
-process.env.EXPIRATION_DAYS = "30";
-process.env.SYSADMIN_USERNAME = "ops.a";
-process.env.SYSADMIN_PASSWORD_HASH = createPasswordHash(password);
-
-const mongoose = (await import("mongoose")).default;
-const { connectDatabase } = await import(
-  "../database/index.database.js"
-);
-const { MemoryCacheStore, setCacheStoreForTests } = await import(
-  "../service/redis.client.js"
-);
-const { AdminSession } = await import(
-  "../models/admin-session.models.js"
-);
+const { default: mongoose } = await import("mongoose");
+const { connectDatabase } = await import("../database/index.database.js");
+const { SysadminAccount, SysadminChallenge, SysadminThrottle } = await import("../models/sysadmin-auth.models.js");
+const { seedAdminSession } = await import("./fixtures/sysadmin-session.js");
 const {
-  ADMIN_SESSION_ABSOLUTE_MS,
-  AdminAuthError,
-  deleteAdminSession,
-  getAdminSession,
-  loginAdmin,
+  ADMIN_SESSION_COOKIE, ADMIN_SESSION_SLIDING_MS, ADMIN_SESSION_ABSOLUTE_MS,
+  getAdminSessionFromRequest, touchAdminSession, endAdminSession, newAdminToken,
+  provisionSysadmin, startEnrollment, getSetupState, enrollmentOptions,
 } = await import("../service/admin-auth.service.js");
-const { adminLoginController } = await import(
-  "../controller/admin.controller.js"
-);
-
-setCacheStoreForTests(new MemoryCacheStore());
-
+const { reserveAdminAttempt, coolDownAdminAttempt } = await import("../service/admin-throttle.service.js");
 const run = testMongoUri ? test : test.skip;
 
 before(async () => {
-  if (!testMongoUri) return;
-
-  await connectDatabase();
-  await AdminSession.deleteMany({});
-});
-
-after(async () => {
-  if (!testMongoUri) return;
-
-  await AdminSession.deleteMany({});
-  await mongoose.disconnect();
-});
-
-run("creates, reads, slides, and deletes a Mongo session", async () => {
-  const result = await loginAdmin("ops.a", password, "127.0.0.1");
-
-  assert.equal(result.username, "ops.a");
-  assert.ok(result.sessionId.length >= 32);
-  assert.ok(result.csrfToken.length >= 32);
-
-  const session = await getAdminSession(result.sessionId);
-
-  assert.ok(session);
-  assert.equal(session?.csrfToken, result.csrfToken);
-  assert.ok(session?.createdAt instanceof Date);
-  assert.ok(session?.lastSeenAt instanceof Date);
-  assert.ok(
-    session!.expiresAt.getTime() <=
-      session!.createdAt.getTime() + ADMIN_SESSION_ABSOLUTE_MS
-  );
-
-  await deleteAdminSession(result.sessionId);
-
-  assert.equal(await getAdminSession(result.sessionId), null);
-});
-
-run("locks out after three failed attempts", async () => {
-  const ip = "10.0.0.2";
-  const before = await AdminSession.countDocuments({});
-
-  for (let attempt = 0; attempt < 3; attempt++) {
-    await assert.rejects(
-      () => loginAdmin("ops.a", "WrongPassword1!", ip),
-      (error: unknown) =>
-        error instanceof AdminAuthError && error.statusCode === 401
-    );
+  if (testMongoUri) {
+    await connectDatabase();
+    await Promise.all([SysadminAccount.deleteMany(), SysadminChallenge.deleteMany(), SysadminThrottle.deleteMany()]);
   }
-
-  await assert.rejects(
-    () => loginAdmin("ops.a", password, ip),
-    (error: unknown) =>
-      error instanceof AdminAuthError && error.statusCode === 401
-  );
-
-  assert.equal(await AdminSession.countDocuments({}), before);
+});
+after(async () => {
+  if (testMongoUri) {
+    await Promise.all([SysadminAccount.deleteMany(), SysadminChallenge.deleteMany(), SysadminThrottle.deleteMany()]);
+    await mongoose.disconnect();
+  }
 });
 
-run("uses the same generic error for an invalid username format", async () => {
-  await assert.rejects(
-    () => loginAdmin("Bad Name", password, "10.0.0.3"),
-    (error: unknown) =>
-      error instanceof AdminAuthError &&
-      error.message === "Invalid credentials."
-  );
+const request = (session: { sessionId: string; csrfToken: string }): Request => ({
+  cookies: { [ADMIN_SESSION_COOKIE]: session.sessionId },
+  get: (header: string) => header === "x-csrf-token" ? session.csrfToken : undefined,
+}) as unknown as Request;
+
+run("setup token is one-time and enrollment is bound to its initiating browser", async () => {
+  const token = await provisionSysadmin("sysuser", "http://localhost:5173");
+  const browser = newAdminToken();
+  await startEnrollment("setup", token, browser);
+  await assert.rejects(startEnrollment("setup", token, newAdminToken()));
+  await assert.rejects(enrollmentOptions(newAdminToken()));
+  assert.equal((await getSetupState(browser)).stage, "register");
+  const { challengeId } = await enrollmentOptions(browser);
+  const row = await SysadminChallenge.findById(challengeId).lean();
+  assert.ok(row?.encrypted);
+  assert.equal(Object.hasOwn(row!, "challenge"), false);
 });
 
-run("login response marks the session as authenticated", async () => {
-  const response = {
-    statusCode: 200,
-    headers: {} as Record<string, string>,
-    body: undefined as any,
-    cookieCall: undefined as any,
-    setHeader(key: string, value: string) {
-      this.headers[key.toLowerCase()] = value;
-    },
-    status(code: number) {
-      this.statusCode = code;
-      return this;
-    },
-    cookie(name: string, value: string, options: unknown) {
-      this.cookieCall = { name, value, options };
-      return this;
-    },
-    json(body: unknown) {
-      this.body = body;
-      return this;
-    },
-  };
+run("idle and absolute deadlines reject expired sessions independently", async () => {
+  const now = Date.now();
+  const idle = await seedAdminSession({ lastSeenAt: now - ADMIN_SESSION_SLIDING_MS, createdAt: now - ADMIN_SESSION_SLIDING_MS });
+  assert.equal(await getAdminSessionFromRequest(request(idle)), null);
+  const absolute = await seedAdminSession({ createdAt: now - ADMIN_SESSION_ABSOLUTE_MS, lastSeenAt: now });
+  assert.equal(await getAdminSessionFromRequest(request(absolute)), null);
+  await assert.rejects(touchAdminSession(request(absolute)));
+});
 
-  await adminLoginController(
-    {
-      body: { username: "ops.a", password },
-      ip: "10.0.0.4",
-      socket: {},
-    } as any,
-    response as any
-  );
+run("session polling does not extend inactivity and older logout cannot revoke a replacement", async () => {
+  const first = await seedAdminSession({ lastSeenAt: Date.now() - 60_000 });
+  const firstRead = await getAdminSessionFromRequest(request(first));
+  assert.ok(firstRead);
+  assert.equal((await getAdminSessionFromRequest(request(first)))?.expiresAt, firstRead.expiresAt);
+  assert.ok((await touchAdminSession(request(first))).expiresAt > firstRead.expiresAt);
+  const second = await seedAdminSession();
+  await assert.rejects(endAdminSession(request(first)));
+  assert.ok(await getAdminSessionFromRequest(request(second)));
+  await endAdminSession(request(second));
+  assert.equal(await getAdminSessionFromRequest(request(second)), null);
+});
 
-  assert.equal(response.statusCode, 200);
-  assert.equal(response.body.data.authenticated, true);
-  assert.equal(response.body.data.username, "ops.a");
-  assert.ok(response.cookieCall?.value);
-  assert.equal(
-    response.cookieCall?.options.maxAge,
-    ADMIN_SESSION_ABSOLUTE_MS
-  );
+run("cooldown is shared by scope and source and stops further reservations", async () => {
+  const first = await reserveAdminAttempt("recovery", "client-one", 5);
+  await coolDownAdminAttempt(first);
+  await assert.rejects(reserveAdminAttempt("recovery", "client-one", 5), { statusCode: 429 });
+  assert.equal((await reserveAdminAttempt("signin", "client-one", 5)).attempts, 1);
+  assert.equal((await reserveAdminAttempt("recovery", "client-two", 5)).attempts, 1);
+  const limited = await Promise.allSettled(Array.from({ length: 10 }, () => reserveAdminAttempt("hard-cap", "client-one", 3)));
+  assert.equal(limited.filter((result) => result.status === "fulfilled").length, 3);
 });

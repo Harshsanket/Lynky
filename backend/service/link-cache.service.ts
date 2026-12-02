@@ -61,9 +61,9 @@ export const parseCachedLink = (
   return { originalUrl: parsed.originalUrl, expiresAt };
 };
 
-export const getCachedLink = async (
+export const readCachedLink = async (
   code: string
-): Promise<CachedLink | null> => {
+): Promise<{ link: CachedLink | null; unavailable: boolean }> => {
   try {
     const raw = await getCacheStore().get(linkKey(code));
     const parsed = parseCachedLink(raw);
@@ -72,11 +72,14 @@ export const getCachedLink = async (
       await getCacheStore().del(linkKey(code));
     }
 
-    return parsed;
+    return { link: parsed, unavailable: false };
   } catch {
-    return null;
+    return { link: null, unavailable: true };
   }
 };
+
+export const getCachedLink = async (code: string): Promise<CachedLink | null> =>
+  (await readCachedLink(code)).link;
 
 export const serializeCachedLink = (link: CachedLink): string => JSON.stringify({
   originalUrl: link.originalUrl,

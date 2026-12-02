@@ -26,7 +26,7 @@ const { Link } = await import("../models/link.models.js");
 const { Stats } = await import("../models/stats.models.js");
 const { hashCode } = await import("../service/code-hash.service.js");
 const { encryptUrl } = await import("../service/encryption.service.js");
-const { recordClick } = await import(
+const { recordSuccessfulRedirect } = await import(
   "../service/click-accounting.service.js"
 );
 
@@ -63,15 +63,18 @@ run("exact mode writes Mongo immediately without a pending bucket", async () => 
     expiresAt: new Date(Date.now() + 60_000),
   });
 
-  await recordClick(code, true);
+  // Historical visit fields remain readable on old records and are never touched.
+  await mongoose.connection.db!.collection(Link.collection.name).updateOne(
+    { codeHash: hashCode(code) }, { $set: { visitCount: 8, lastVisitedAt: new Date(0) } }
+  );
+  const beforeRedirect = await Link.collection.findOne({ codeHash: hashCode(code) });
+  await recordSuccessfulRedirect();
 
-  const link = await Link.findOne({
+  const link = await Link.collection.findOne({
     codeHash: hashCode(code),
-  }).lean();
+  });
   const stats = await Stats.findOne({ key: "global" }).lean();
 
-  assert.equal(link?.visitCount, 1);
-  assert.equal(stats?.totalClicksAttempts, 1);
-  assert.equal(stats?.totalClicksSuccess, 1);
+  assert.deepEqual(link, beforeRedirect);
   assert.equal(stats?.totalRedirects, 1);
 });

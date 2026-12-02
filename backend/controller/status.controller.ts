@@ -55,9 +55,6 @@ export const publicStatsController = async (
       data: {
         totalLinks: stats.totalLinks,
         totalRedirects: stats.totalRedirects,
-        totalClicksAttempts: stats.totalClicksAttempts,
-        totalClicksSuccess: stats.totalClicksSuccess,
-        totalClicksFailed: stats.totalClicksFailed,
         pendingRedirects: stats.pendingRedirects,
         ...(stats.pendingRedirectsStale ? { pendingRedirectsStale: true } : {}),
         ...(stats.metricsRolledUpAt ? { metricsRolledUpAt: stats.metricsRolledUpAt } : {}),

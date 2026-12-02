@@ -21,7 +21,7 @@ export const healthController = (_req: Request, res: Response) => {
 
 /**
  * Readiness: compiled config, blocklist state, and database availability.
- * Returns 503 with a degraded body instead of hiding the reason.
+ * A Redis-only outage degrades the body while the instance can still serve traffic.
  *
  * A passive `readyState` check would report 503 on healthy instances that
  * have not served a DB route yet (or whose idle Atlas socket was dropped).
@@ -131,19 +131,20 @@ export const createReadyController = (
         : {}),
     };
 
+    const cache = await getCache();
     const ready =
       config.status === "ok" &&
       blocklist.status === "ok" &&
       databaseReady;
 
     return res.status(ready ? 200 : 503).json({
-      status: ready ? "ready" : "degraded",
+      status: ready && cache.available ? "ready" : "degraded",
       config,
       blocklist,
       db: {
         status: databaseReady ? "ok" : "unavailable",
       },
-      cache: getCache(),
+      cache,
       version: runtime.artifacts.manifest.artifactVersion,
       requestId: getRequestContext()?.requestId ?? null,
       timestamp: new Date().toISOString(),

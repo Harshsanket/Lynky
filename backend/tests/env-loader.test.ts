@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { loadEnv } from "../src/config/env-loader.js";
+import { scopedTrafficEnv } from "./fixtures/traffic-limits.js";
 
 const baseEnv = {
   MONGODB_URI: "mongodb://127.0.0.1:27017/lynky-test",
@@ -11,9 +12,19 @@ const baseEnv = {
 };
 
 const upstashEnv = {
+  ...scopedTrafficEnv,
   UPSTASH_REDIS_REST_URL: "https://upstash.example",
   UPSTASH_REDIS_REST_TOKEN: "test-token",
 };
+
+test("production requires explicit hourly and 15-minute limits", () => {
+  for (const name of Object.keys(scopedTrafficEnv)) {
+    assert.throws(() => loadEnv({
+      ...baseEnv, ...upstashEnv, [name]: undefined,
+      NODE_ENV: "production", FRONTEND_URL: "https://lynky.example",
+    }), new RegExp(`${name} is required in production`));
+  }
+});
 
 test("treats lowercase production as production", () => {
   const env = loadEnv({
@@ -65,6 +76,14 @@ test("allows local development without FRONTEND_URL", () => {
   assert.deepEqual(env.ALLOWED_ORIGINS, ["http://localhost:5173"]);
 });
 
+test("production rejects the published example encryption key and disables temporary metrics", () => {
+  const production = { ...baseEnv, ...upstashEnv, NODE_ENV: "production", FRONTEND_URL: "https://lynky.example" };
+  assert.throws(() => loadEnv({
+    ...production, ENCRYPTION_KEY: "a9Pz/oGv9YZMsHZ7xkpchPwfrMWW7dr9eRdupIu8CBI=",
+  }), /published example/);
+  assert.equal(loadEnv({ ...production, TEMP_METRICS_ENABLED: "true" }).TEMP_METRICS_ENABLED, false);
+});
+
 test("respects a configured API key length", () => {
   const env = loadEnv({ ...baseEnv, API_KEY_LENGTH: "64" });
 
@@ -78,13 +97,15 @@ test("rejects an invalid MONGODB_URI", () => {
   );
 });
 
-test("defaults a non-positive monthly limit", () => {
-  const env = loadEnv({
-    ...baseEnv,
-    API_KEY_MONTHLY_LIMIT: "-1",
-  });
-
-  assert.equal(env.API_KEY_MONTHLY_LIMIT, 10000);
+test("rejects a non-positive monthly limit", () => {
+  assert.throws(
+    () =>
+      loadEnv({
+        ...baseEnv,
+        API_KEY_MONTHLY_LIMIT: "-1",
+      }),
+    /API_KEY_MONTHLY_LIMIT must be an integer/
+  );
 });
 
 test("rejects an invalid port", () => {

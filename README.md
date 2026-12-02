@@ -166,7 +166,7 @@ Create-time screening uses HaGeZi wildcard lists (light, NSFW, gambling, URL-sho
 
 ### Shortening, redirects, and limits
 
-Repeated destinations reuse their `urlHash`. Code collisions retry within `MAX_CODE_ATTEMPTS`, and exhausted attempts return `503`. Verified redirects on Vercel use Runtime Cache by default. A cache error can fall back to Redis while it has command headroom, and cold reads use bounded MongoDB lookups. REST and MCP share a limiter. Sysadmin has its own request limits. Click and request metrics roll up into minute, hour, day, and month totals. MongoDB keeps a bounded error log for 5xx responses.
+Repeated destinations reuse their `urlHash`. Code collisions retry within `MAX_CODE_ATTEMPTS`, and exhausted attempts return `503`. Verified redirects on Vercel use Runtime Cache by default. A cache error can fall back to Redis while it has command headroom, and cold reads use bounded MongoDB lookups. REST and MCP share a limiter. Sysadmin has its own request limits. HTTP rollups count eligible 4xx responses, 429s, and 5xx responses separately. Confirmed missing short links skip the metrics queue. Link creation and successful redirects retain their own counters. MongoDB keeps a bounded error log for eligible 5xx responses.
 
 ### URL validation
 
@@ -174,7 +174,7 @@ Only public HTTP(S) destinations are accepted. Credentials, localhost/private/sp
 
 ### Config engine
 
-Human-editable rules and blocklists live under `backend/config/`. `npm run config:validate` checks structure, semantics, cross-file references, and blocklist counts. `npm run config:compile` writes deterministic artifacts under `dist/config/compiled/` with source hashes and a manifest. Production loads only compiled artifacts and refuses to start when they are missing or invalid. Trackers, providers, allowlist, and policy fail closed; blocklist availability follows `BLOCKLIST_FAILURE_MODE`. `/ready` reports config, blocklist, database, and cache state. Logs are structured JSON with request IDs and redacted context; raw URLs, queries, headers, API keys, ciphertext, and secrets are never logged.
+Human-editable rules and blocklists live under `backend/config/`. `npm run config:validate` checks structure, semantics, cross-file references, and blocklist counts. `npm run config:compile` writes deterministic artifacts under `dist/config/compiled/` with source hashes and a manifest. Production loads only compiled artifacts and refuses to start when they are missing or invalid. Trackers, providers, allowlist, and policy fail closed; blocklist availability follows `BLOCKLIST_FAILURE_MODE`. `/ready` reports config, blocklist, database, and cache state. During a Redis-only outage it returns HTTP 200 with `status: "degraded"` and `cache.available: false` so fallback traffic can still reach the instance. Logs are structured JSON with request IDs and redacted context; raw URLs, queries, headers, API keys, ciphertext, and secrets are never logged.
 
 Dataset families are standardized under `backend/config/trackers/`, `backend/config/policies/`, and `backend/config/blocklists/`, each with its own `sources.json` manifest. `npm run trackers:fetch` refreshes the AdGuard TrackParamFilter and Actually Legitimate URL Shortener text sources; `npm run config:compile` parses and normalizes them at build time. No runtime fetch or second cleaning engine is involved. Precedence is deterministic: Lynky policy allowlist, upstream exceptions, host-scoped provider rules, generic tracker groups, then value-conditioned pair rules. Duplicate exact and prefix rules are collapsed; removal/exception conflicts are reported as preserve. The build writes `dist/config/compiled/report.json` with raw/unique counts, per-source rejections, conflicts, and provenance, while runtime artifacts stay provenance-free. Machine artifacts are minified, provider runtime objects are built lazily on first candidate access, and the compiled artifact hash is still verified at boot.
 
@@ -202,13 +202,24 @@ entries start with a 60-second TTL capped by the link's expiry. Confirmed
 misses use a 10-second TTL and a per-instance admission cap. A resolved link
 can enter the cache after its first MongoDB read.
 
+The browser remembers a confirmed missing code for up to 10 seconds across
+same-origin tabs. Repeated visits to that code trigger Turnstile on the third
+attempt or after 30 seconds of repeated attempts. If verification succeeds and
+the code is still missing, the browser applies a 100-second cooldown for that
+code. Each backend instance keeps at most 10,000 missing codes. A new code at
+capacity evicts the oldest entry. The next lookup after expiry retries storage.
+
+A successful resolution adds one redirect. Serving a validated cached destination
+also adds one cache hit. The monthly dashboard divides cache hits by successful
+redirects in the same month to show the share served from cache.
+
 To enable stream metrics, set `QSTASH_METRICS_URL` to the exact backend URL
 `https://<backend-origin>/internal/metrics/drain` and set both
 `QSTASH_CURRENT_SIGNING_KEY` and `QSTASH_NEXT_SIGNING_KEY`. In QStash, set the
 existing metrics POST schedule to `0 * * * *` (on the hour in UTC). This can
 replace the separate keep-warm ping. With all three values set, `METRICS_MODE` defaults to
 `stream`; otherwise it defaults to `legacy`. The scheduled worker drains old
-counter keys as well as stream entries. Leave the schedule running through
+counter keys as well as stream entries. When deploying the drain worker separately, update it before the request handlers so it can process batches containing only link totals. Leave the schedule running through
 rollout and rollback until queued work has cleared. Sysadmin shows the last
 completed stream rollup and flags months with interrupted metrics.
 The dashboard shows a countdown to the hourly run and reloads the stored
@@ -359,7 +370,7 @@ Frontend:
 
 Lynky derives separate HMAC keys from `ENCRYPTION_KEY` for URL dedupe, short-code lookup, and code-salt recovery, so a leaked database is not an offline URL-confirmation oracle. Unique `urlHash` and `codeHash` indexes prevent duplicate or placeholder rows, and own-link detection rejects Lynky's own origins. Destinations use AES-256-GCM with authentication tags, so corrupted ciphertext is detected rather than redirected.
 
-Hot redirect cache entries expire on a fixed TTL. Hybrid click counters flush in Redis batches, and request metrics coalesce before rolling up. MongoDB Atlas or a local replica set is required for transactional rollup writes. Temporary diagnostics are available only in development.
+Hot redirect cache entries expire on a fixed TTL. A successful resolution increments the global `totalRedirects` counter. Hybrid mode batches these increments in Redis. Link documents receive no visit updates. Request metrics coalesce before rolling up. MongoDB Atlas or a local replica set is required for transactional rollup writes. Temporary diagnostics are available only in development.
 
 Sysadmin uses one WebAuthn passkey and one active, opaque MongoDB-backed session. User actions extend the 15-minute idle window up to a 2-hour absolute cap. Dashboard polling does not extend it. A new sign-in replaces the prior session immediately. Production cookies are host-only, `Secure`, `HttpOnly`, and `SameSite=Strict`. Writes require the canonical frontend origin and CSRF protection. Account and challenge data use application-layer encryption, and production MongoDB connections use TLS when Sysadmin is configured.
 

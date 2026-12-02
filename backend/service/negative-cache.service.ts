@@ -1,48 +1,42 @@
 const NEGATIVE_TTL_MS = 30_000;
 const MAX_ENTRIES = 10_000;
 
-const negative = new Map<string, number>();
+export interface CachedMiss {
+  expiresAt: number;
+  confirmed: boolean;
+}
 
-const purgeExpired = (now: number): void => {
-  for (const [code, expiresAt] of negative) {
-    if (expiresAt <= now) {
-      negative.delete(code);
-    }
-  }
-};
+const negative = new Map<string, CachedMiss>();
 
-export const isNegativelyCached = (code: string): boolean => {
+export const getCachedMiss = (code: string): CachedMiss | null => {
   const now = Date.now();
-  const expiresAt = negative.get(code);
+  const miss = negative.get(code);
 
-  if (expiresAt === undefined) {
-    return false;
+  if (!miss) {
+    return null;
   }
 
-  if (expiresAt <= now) {
+  if (miss.expiresAt <= now) {
     negative.delete(code);
-    return false;
+    return null;
   }
 
-  return true;
+  return miss;
 };
 
-export const markNegative = (code: string, ttlMs = NEGATIVE_TTL_MS): void => {
+export const isNegativelyCached = (code: string): boolean => getCachedMiss(code) !== null;
+
+export const markNegative = (code: string, ttlMs = NEGATIVE_TTL_MS, confirmed = true): CachedMiss => {
   const now = Date.now();
 
-  if (negative.size >= MAX_ENTRIES) {
-    purgeExpired(now);
-
-    if (negative.size >= MAX_ENTRIES) {
-      const oldest = negative.keys().next().value;
-
-      if (oldest !== undefined) {
-        negative.delete(oldest);
-      }
-    }
+  if (negative.size >= MAX_ENTRIES && !negative.has(code)) {
+    const oldest = negative.keys().next();
+    if (!oldest.done) negative.delete(oldest.value);
   }
 
-  negative.set(code, now + ttlMs);
+  const miss = { expiresAt: now + ttlMs, confirmed };
+  negative.set(code, miss);
+  return miss;
 };
 
 export const clearNegative = (code: string): void => {

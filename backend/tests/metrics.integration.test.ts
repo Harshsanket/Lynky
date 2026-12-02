@@ -24,16 +24,16 @@ const {
   MetricsMonthly,
   ErrorLog,
 } = await import("../models/metrics.models.js");
-const { AdminSession } = await import(
-  "../models/admin-session.models.js"
-);
+const { SysadminChallenge, SysadminThrottle } = await import("../models/sysadmin-auth.models.js");
 const {
   emptyRequestMetrics,
   flushMetricsForTests,
-  getDashboardMetrics,
   recordRequestMetrics,
   setMetricErrorCode,
 } = await import("../service/metrics.service.js");
+const { getMonthlyMetrics, recordMonthlyMetrics } = await import(
+  "../service/monthly-metrics.service.js"
+);
 
 setCacheStoreForTests(new MemoryCacheStore());
 
@@ -141,9 +141,10 @@ run("buffers a request minute and flushes rollups to Mongo", async () => {
   const res = fakeResponse(200);
 
   res.locals.metrics.cacheHit = 2;
-  res.locals.metrics.redisHit = 2;
+  res.locals.metrics.linksGenerated = 1;
+  res.locals.metrics.linksCreated = 1;
 
-  await recordRequestMetrics(fakeRequest(), res, 12);
+  await recordRequestMetrics(fakeRequest(), res);
 
   const minute = Math.floor(Date.now() / 60_000);
 
@@ -151,17 +152,76 @@ run("buffers a request minute and flushes rollups to Mongo", async () => {
 
   const doc = await MetricsMinute.findOne({ route }).lean();
 
-  assert.equal(doc?.requests, 1);
-  assert.equal(doc?.success, 1);
+  assert.equal(doc?.requests, undefined);
+  assert.equal(doc?.success, undefined);
   assert.equal(doc?.cacheHit, 2);
-  assert.equal(doc?.redisHit, 2);
-  assert.equal(doc?.latencySum, 12);
-  assert.equal(doc?.latencyCount, 1);
+  for (const field of ["cacheMiss", "redisHit", "redisMiss", "mongoCalls", "redisCalls"]) assert.ok(!Object.hasOwn(doc!, field));
+  assert.equal(doc?.latencySum, undefined);
+  assert.equal(doc?.latencyCount, undefined);
   assert.ok(doc?.expireAt instanceof Date);
 
   assert.ok(await MetricsHour.findOne({ route }).lean());
   assert.ok(await MetricsDaily.findOne({ route }).lean());
-  assert.ok(await MetricsMonthly.findOne({ route }).lean());
+  const encrypted = await MetricsMonthly.collection.findOne({ route });
+  assert.equal(typeof encrypted?.encryptedMetrics, "string");
+  assert.equal(encrypted?.requests, undefined);
+  assert.equal(encrypted?.cacheHit, undefined);
+  assert.equal(encrypted?.linksCreated, undefined);
+
+  const current = await getMonthlyMetrics();
+  assert.equal(current.month.month, current.currentMonth);
+  assert.equal(current.nextMonth, null);
+  assert.equal(current.month.metrics.linksCreated, 1);
+  assert.equal(current.month.metrics.linksGenerated, 1);
+});
+
+run("reads and preserves months older than a year through encryption and concurrent updates", async () => {
+  const now = new Date();
+  const windowStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 18, 1));
+  const month = windowStart.toISOString().slice(0, 7);
+  const key = { route: "/api/v1/urls", windowStart };
+
+  try {
+    await MetricsMonthly.collection.insertOne({ ...key, requests: 7, success: 5, cacheMiss: 4, redisHit: 2, redisMiss: 3, mongoCalls: 5, redisCalls: 7 });
+
+    const current = await getMonthlyMetrics(undefined, now);
+    assert.equal(current.previousMonth, month);
+    const selected = await getMonthlyMetrics(month, now);
+    assert.equal(selected.nextMonth, current.month.month);
+    const older = selected.month;
+    assert.equal(older?.hasLegacy, true);
+    assert.equal(older?.metrics.linksGenerated, 5);
+    assert.equal(older?.metrics.linksCreated, null);
+    assert.equal(older?.perKeyLimit, null);
+    assert.equal((await MetricsMonthly.collection.findOne(key))?.success, undefined);
+
+    await Promise.all([1, 2, 3, 4].map((n) => recordMonthlyMetrics(windowStart, key.route, {
+      requests: 1,
+      success: 1,
+      linksGenerated: 1,
+      linksCreated: n % 2,
+      latencyCount: 1,
+      latencySum: n,
+      minMs: n,
+      maxMs: n,
+    })));
+
+    const updated = (await getMonthlyMetrics(month, now)).month;
+    assert.equal(updated?.metrics.requests, 11);
+    assert.equal(updated?.metrics.cacheMiss, 4);
+    assert.equal(updated?.metrics.redisHit, 2);
+    assert.equal(updated?.metrics.redisMiss, 3);
+    assert.equal(updated?.metrics.mongoCalls, 5);
+    assert.equal(updated?.metrics.redisCalls, 7);
+    assert.equal(updated?.metrics.linksGenerated, 9);
+    assert.equal(updated?.metrics.linksCreated, 2);
+    assert.equal(updated?.metrics.minMs, 1);
+    assert.equal(updated?.metrics.avgMs, 2.5);
+    assert.equal(updated?.metrics.maxMs, 4);
+    assert.equal(updated?.perKeyLimit, 10000);
+  } finally {
+    await MetricsMonthly.deleteMany(key);
+  }
 });
 
 run("writes an ErrorLog for 5xx responses", async () => {
@@ -173,7 +233,7 @@ run("writes an ErrorLog for 5xx responses", async () => {
     "Database is unavailable, please try again later"
   );
 
-  await recordRequestMetrics(fakeRequest(), res, 5);
+  await recordRequestMetrics(fakeRequest(), res);
 
   const error = await ErrorLog.findOne({ route }).lean();
 
@@ -189,8 +249,7 @@ run("writes an ErrorLog for 5xx responses", async () => {
 run("flushes a minute bucket exactly once", async () => {
   await recordRequestMetrics(
     { baseUrl: idempotentRoute, route: { path: "" } } as any,
-    fakeResponse(200),
-    3
+    fakeResponse(404)
   );
 
   const minute = Math.floor(Date.now() / 60_000);
@@ -202,7 +261,7 @@ run("flushes a minute bucket exactly once", async () => {
     route: idempotentRoute,
   }).lean();
 
-  assert.equal(doc?.requests, 1);
+  assert.equal(doc?.status4xx, 1);
 });
 
 run("counts short-code exhaustion and records its error code", async () => {
@@ -218,8 +277,7 @@ run("counts short-code exhaustion and records its error code", async () => {
 
   await recordRequestMetrics(
     { baseUrl: failureRoute, route: { path: "" } } as any,
-    res,
-    10
+    res
   );
 
   const minute = Math.floor(Date.now() / 60_000);
@@ -253,71 +311,70 @@ run("maps status classes and passthrough metrics into one hash", async () => {
 
   ok.locals.metrics.cacheHit = 2;
 
-  await recordRequestMetrics(request(), ok, 12);
+  await recordRequestMetrics(request(), ok);
 
   let hash = await store.hGetAll(key);
 
-  assert.equal(hash.requests, "1");
-  assert.equal(hash.success, "1");
-  assert.equal(hash.failed, undefined);
-  assert.equal(hash.cacheHit, "2");
-  assert.equal(hash.latencySum, "12");
-  assert.equal(hash.latencyCount, "1");
-  assert.equal(hash.minMs, "12");
-  assert.equal(hash.maxMs, "12");
+  assert.deepEqual(hash, { cacheHit: "2" });
 
   const throttled = fakeResponse(429);
 
-  throttled.locals.metrics.redisHit = 3;
+  throttled.locals.metrics.authFailures = 3;
 
-  await recordRequestMetrics(request(), throttled, 8);
+  await recordRequestMetrics(request(), throttled);
 
   const missing = fakeResponse(404);
 
-  await recordRequestMetrics(request(), missing, 15);
+  await recordRequestMetrics(request(), missing);
 
   const failed = fakeResponse(500);
 
-  failed.locals.metrics.redisMiss = 4;
-
-  await recordRequestMetrics(request(), failed, 20);
+  await recordRequestMetrics(request(), failed);
 
   hash = await store.hGetAll(key);
 
-  assert.equal(hash.requests, "4");
-  assert.equal(hash.success, "1");
-  assert.equal(hash.failed, "3");
-  assert.equal(hash.status429, "1");
-  assert.equal(hash.status4xx, "1");
-  assert.equal(hash.status5xx, "1");
-  assert.equal(hash.errorCount, "1");
-  assert.equal(hash.redisHit, "3");
-  assert.equal(hash.redisMiss, "4");
-  assert.equal(hash.minMs, "8");
-  assert.equal(hash.maxMs, "20");
+  assert.deepEqual(hash, {
+    cacheHit: "2", status429: "1", status4xx: "1", status5xx: "1", authFailures: "3",
+  });
 });
 
-run("records zero-duration requests without a zero latency delta", async () => {
+run("routine success creates no metric hash or pending minute", async (context) => {
   const store = new MemoryCacheStore();
+  const recordedAt = new Date("2026-01-01T00:00:30.000Z");
 
   setCacheStoreForTests(store);
+  context.mock.timers.enable({ apis: ["Date"], now: recordedAt });
 
   await recordRequestMetrics(
     { baseUrl: zeroRoute, route: { path: "" } } as any,
-    fakeResponse(200),
-    0
+    fakeResponse(200)
   );
 
-  const minute = Math.floor(Date.now() / 60_000);
+  const minute = Math.floor(recordedAt.getTime() / 60_000);
   const hash = await store.hGetAll(`metrics:${minute}:${zeroRoute}`);
 
-  assert.equal(hash.requests, "1");
-  assert.equal(hash.latencyCount, "1");
-  assert.equal(hash.latencySum, undefined);
-  assert.equal(hash.minMs, "0");
-  assert.equal(hash.maxMs, "0");
+  assert.deepEqual(hash, {});
+  assert.deepEqual(await store.sMembers("metrics:pending_minutes"), []);
 
   setCacheStoreForTests(new MemoryCacheStore());
+});
+
+run("a routine success can flush an older legacy error without queuing itself", async (t) => {
+  const store = new MemoryCacheStore();
+  setCacheStoreForTests(store);
+  const epoch = Math.floor(Date.now() / 60_000) - 2;
+  const windowStart = new Date(epoch * 60_000);
+  await store.recordMinuteMetrics({
+    key: `metrics:${epoch}:${zeroRoute}`, pendingKey: "metrics:pending_minutes",
+    routesKey: `metrics:minute_routes:${epoch}`, epoch: String(epoch), route: zeroRoute,
+    fields: { status4xx: 1 }, ttlSeconds: 7200,
+  });
+  // Advance past the maintenance throttle without delaying the test.
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + 6000);
+  await recordRequestMetrics(fakeRequest(), fakeResponse(200));
+  assert.deepEqual(await store.sMembers("metrics:pending_minutes"), []);
+  assert.equal((await MetricsMinute.findOne({ route: zeroRoute, windowStart }).lean())?.status4xx, 1);
 });
 
 run("swallows metric-store failures and logs the warning", async () => {
@@ -340,8 +397,7 @@ run("swallows metric-store failures and logs the warning", async () => {
     await assert.doesNotReject(() =>
       recordRequestMetrics(
         { baseUrl: storeFailureRoute, route: { path: "" } } as any,
-        fakeResponse(200),
-        5
+        fakeResponse(400)
       )
     );
   } finally {
@@ -363,12 +419,15 @@ run("swallows metric-store failures and logs the warning", async () => {
 });
 
 run("declares the expected TTL indexes", async () => {
+  await Promise.all([MetricsMinute.init(), MetricsHour.init(), MetricsDaily.init(),
+    MetricsMonthly.init(), ErrorLog.init(), SysadminChallenge.init(), SysadminThrottle.init()]);
   const minuteIndexes = await MetricsMinute.collection.indexes();
   const hourIndexes = await MetricsHour.collection.indexes();
   const dailyIndexes = await MetricsDaily.collection.indexes();
   const monthlyIndexes = await MetricsMonthly.collection.indexes();
   const errorIndexes = await ErrorLog.collection.indexes();
-  const sessionIndexes = await AdminSession.collection.indexes();
+  const challengeIndexes = await SysadminChallenge.collection.indexes();
+  const throttleIndexes = await SysadminThrottle.collection.indexes();
 
   const ttl = (indexes: any[], name: string) => {
     const index = indexes.find((entry) => entry.name === name);
@@ -380,7 +439,8 @@ run("declares the expected TTL indexes", async () => {
   ttl(minuteIndexes, "expireAt_1");
   ttl(hourIndexes, "expireAt_1");
   ttl(errorIndexes, "expireAt_1");
-  ttl(sessionIndexes, "expiresAt_1");
+  ttl(challengeIndexes, "expiresAt_1");
+  ttl(throttleIndexes, "expiresAt_1");
 
   assert.ok(
     errorIndexes.some(
@@ -398,40 +458,58 @@ run("declares the expected TTL indexes", async () => {
   );
 });
 
-run("reports separate create and redirect latency", async () => {
-  const now = new Date();
-
-  await MetricsHour.deleteMany({
-    route: { $in: ["/api/v1/urls", "/:code"] },
+for (const mode of ["legacy", "stream"] as const) {
+  run(`${mode} preserves product-only successes and records only eligible HTTP errors`, async (t) => {
+    const { env } = await import("../src/config/env.js");
+    const { drainMetricStream } = await import("../service/metric-drain.service.js");
+    const previous = env.METRICS_MODE;
+    env.METRICS_MODE = mode;
+    t.after(() => { env.METRICS_MODE = previous; });
+    const store = new MemoryCacheStore();
+    setCacheStoreForTests(store);
+    const startMinute = Math.floor(Date.now() / 60_000);
+    const beforeMonth = (await getMonthlyMetrics()).month.metrics;
+    const productRoute = "/product-only-" + mode;
+    const errorRoute = "/errors-only-" + mode;
+    const request = (path: string) => ({ baseUrl: path, route: { path: "" } }) as any;
+    const product = fakeResponse(201);
+    product.locals.metrics.linksGenerated = 1;
+    product.locals.metrics.linksCreated = 1;
+    await recordRequestMetrics(request(productRoute), product);
+    const redirect = fakeResponse(200);
+    redirect.locals.metrics.redirects = 1;
+    await recordRequestMetrics(request(productRoute), redirect);
+    for (const status of [200, 302, 404, 429, 503]) {
+      await recordRequestMetrics(request(errorRoute), fakeResponse(status));
+    }
+    if (mode === "stream") {
+      const entries = await store.readMetricBatches(10);
+      const events = entries.flatMap(({ payload }) => JSON.parse(payload).events);
+      assert.equal(events.length, 5);
+      assert.ok(events.every(event => !Object.hasOwn(event, "durationMs")));
+      await drainMetricStream();
+    } else {
+      for (let epoch = startMinute; epoch <= Math.floor(Date.now() / 60_000); epoch++) await flushMetricsForTests(epoch);
+    }
+    for (const model of [MetricsMinute, MetricsHour, MetricsDaily]) {
+      assert.equal(await model.countDocuments({ route: productRoute }), 0);
+      const rows = await model.find({ route: errorRoute }).lean();
+      for (const field of ["status4xx", "status429", "status5xx"] as const) {
+        assert.equal(rows.reduce((sum, row) => sum + row[field], 0), 1);
+      }
+      for (const row of rows) {
+        for (const retired of ["requests", "success", "failed", "errorCount", "latencyCount", "latencySum", "minMs", "maxMs"]) {
+          assert.equal(Object.hasOwn(row, retired), false, retired);
+        }
+      }
+    }
+    const afterMonth = (await getMonthlyMetrics()).month.metrics;
+    for (const field of ["linksGenerated", "linksCreated", "redirects", "status4xx", "status429", "status5xx"] as const) {
+      assert.equal(afterMonth[field], (beforeMonth[field] ?? 0) + 1, field);
+    }
+    assert.equal(await ErrorLog.countDocuments({ route: errorRoute }), 1);
+    const routes = { route: { $in: [productRoute, errorRoute] } };
+    await Promise.all([MetricsMinute, MetricsHour, MetricsDaily, MetricsMonthly, ErrorLog].map(model =>
+      model.collection.deleteMany(routes)));
   });
-
-  await MetricsHour.create({
-    route: "/api/v1/urls",
-    windowStart: now,
-    latencySum: 100,
-    latencyCount: 10,
-    minMs: 5,
-    maxMs: 20,
-  });
-  await MetricsHour.create({
-    route: "/:code",
-    windowStart: now,
-    latencySum: 50,
-    latencyCount: 10,
-    minMs: 2,
-    maxMs: 9,
-  });
-
-  const metrics = await getDashboardMetrics();
-
-  assert.deepEqual(metrics.latency.create, {
-    avgMs: 10,
-    minMs: 5,
-    maxMs: 20,
-  });
-  assert.deepEqual(metrics.latency.redirect, {
-    avgMs: 5,
-    minMs: 2,
-    maxMs: 9,
-  });
-});
+}

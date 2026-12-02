@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { loadEnv } from "../src/config/env-loader.js";
+import { scopedTrafficEnv } from "./fixtures/traffic-limits.js";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -58,10 +59,9 @@ test("frontend request-shape values match the backend contract", () => {
     Number(backend.API_KEY_LENGTH),
     env.API_KEY_LENGTH
   );
-  assert.equal(
-    Number(backend.GLOBAL_RATE_LIMIT_PER_HOUR),
-    env.GLOBAL_RATE_LIMIT_PER_HOUR
-  );
+  for (const [name, value] of Object.entries(scopedTrafficEnv)) {
+    assert.equal(backend[name], value);
+  }
 });
 
 test("defaults cache and click settings", () => {
@@ -69,7 +69,8 @@ test("defaults cache and click settings", () => {
 
   assert.equal(env.UPSTASH_REDIS_REST_URL, undefined);
   assert.equal(env.UPSTASH_REDIS_REST_TOKEN, undefined);
-  assert.equal(env.GLOBAL_RATE_LIMIT_PER_HOUR, 5000);
+  assert.deepEqual(env.TRAFFIC_LIMITS.api, { perHour: 0, per15Minutes: 0, monthlyRedisCommands: 0 });
+  assert.deepEqual(env.TRAFFIC_LIMITS.sysadmin, { perHour: 0, per15Minutes: 0, monthlyRedisCommands: 0 });
   assert.equal(env.HOT_VISIT_THRESHOLD, 4);
   assert.equal(env.HOT_WINDOW_SECONDS, 300);
   assert.equal(env.HOT_CACHE_TTL_SECONDS, 900);
@@ -133,7 +134,9 @@ test("requires Upstash credentials in production", () => {
 
 test("rejects invalid numeric cache settings", () => {
   for (const [name, value] of [
-    ["GLOBAL_RATE_LIMIT_PER_HOUR", "0"],
+    ["API_RATE_LIMIT_PER_15_MIN", "0"],
+    ["SYSADMIN_RATE_LIMIT_PER_HOUR", "0"],
+    ["SYSADMIN_REDIS_COMMAND_LIMIT_PER_MONTH", "-1"],
     ["HOT_VISIT_THRESHOLD", "1.5"],
     ["HOT_WINDOW_SECONDS", "0"],
     ["HOT_CACHE_TTL_SECONDS", "999999"],
@@ -149,6 +152,26 @@ test("rejects invalid numeric cache settings", () => {
   }
 });
 
+test("validates scoped budgets against the configured provider reserve", () => {
+  const settings = {
+    ...baseEnv,
+    API_RATE_LIMIT_PER_15_MIN: "60",
+    API_RATE_LIMIT_PER_HOUR: "200",
+    SYSADMIN_RATE_LIMIT_PER_15_MIN: "30",
+    UPSTASH_REDIS_CONFIRMED_COMMAND_LIMIT: "500",
+    UPSTASH_REDIS_COMMAND_RESERVE: "100",
+    API_REDIS_COMMAND_LIMIT_PER_MONTH: "320",
+    SYSADMIN_REDIS_COMMAND_LIMIT_PER_MONTH: "80",
+  };
+  assert.throws(() => loadEnv(settings), /require METRICS_MODE=stream or paused/);
+  const configured = loadEnv({ ...settings, METRICS_MODE: "stream" });
+  assert.deepEqual(configured.TRAFFIC_LIMITS.api, { perHour: 200, per15Minutes: 60, monthlyRedisCommands: 320 });
+  assert.equal(configured.TRAFFIC_LIMITS.sysadmin.per15Minutes, 30);
+  assert.equal(configured.TRAFFIC_LIMITS.sysadmin.monthlyRedisCommands, 80);
+  assert.throws(() => loadEnv({ ...settings, METRICS_MODE: "stream", UPSTASH_REDIS_COMMAND_RESERVE: "101" }),
+    /budgets and reserve must fit/);
+});
+
 test("validates the click storage mode", () => {
   for (const mode of ["hybrid", "exact", "dynamic"]) {
     const env = loadEnv({ ...baseEnv, CLICK_STORAGE_MODE: mode });
@@ -161,36 +184,8 @@ test("validates the click storage mode", () => {
   );
 });
 
-test("validates sysadmin credentials when configured", () => {
-  const unconfigured = loadEnv(baseEnv);
-
-  assert.equal(unconfigured.SYSADMIN_USERNAME, undefined);
-  assert.equal(unconfigured.SYSADMIN_PASSWORD_HASH, undefined);
-
-  assert.throws(
-    () =>
-      loadEnv({
-        ...baseEnv,
-        SYSADMIN_USERNAME: "Bad Name",
-      }),
-    /SYSADMIN_USERNAME must be/
-  );
-
-  assert.throws(
-    () =>
-      loadEnv({
-        ...baseEnv,
-        SYSADMIN_USERNAME: "ops.a",
-        SYSADMIN_PASSWORD_HASH: "not-a-hash",
-      }),
-    /SYSADMIN_PASSWORD_HASH must use/
-  );
-
-  const env = loadEnv({
-    ...baseEnv,
-    SYSADMIN_USERNAME: "ops.a",
-    SYSADMIN_PASSWORD_HASH: `scrypt:${"a".repeat(32)}:${"b".repeat(128)}`,
-  });
-
-  assert.equal(env.SYSADMIN_USERNAME, "ops.a");
+test("validates the optional sysadmin recovery secret", () => {
+  assert.equal(loadEnv(baseEnv).SYSADMIN_RECOVERY_PEPPER, undefined);
+  assert.throws(() => loadEnv({ ...baseEnv, SYSADMIN_RECOVERY_PEPPER: "short" }), /64 hex characters/);
+  assert.equal(loadEnv({ ...baseEnv, SYSADMIN_RECOVERY_PEPPER: "ab".repeat(32) }).SYSADMIN_RECOVERY_PEPPER, "ab".repeat(32));
 });

@@ -1,0 +1,298 @@
+import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright';
+
+const widget = `window.turnstile = {
+  render(_container, options) {
+    window.expireFixtureToken = options['expired-callback'];
+    setTimeout(() => options.callback('fixture-turnstile-token'), 0);
+    return 'fixture-widget';
+  },
+  remove() {},
+};`;
+
+async function viteOrigin(t) {
+  const listener = createServer().listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const { port } = listener.address();
+  await new Promise((resolve) => listener.close(resolve));
+  const origin = `http://127.0.0.1:${port}`;
+  const vite = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+    env: {
+      ...process.env,
+      VITE_API_URL: '/api/v1',
+      VITE_SHORT_URL: origin,
+      VITE_TURNSTILE_SITE_KEY: 'fixture-site-key',
+      VITE_TURNSTILE_REDIRECT_SITE_KEY: 'fixture-redirect-site-key',
+    },
+    stdio: 'ignore',
+  });
+  t.after(() => vite.kill());
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (vite.exitCode !== null) throw new Error(`Vite stopped with status ${vite.exitCode}`);
+    try {
+      if ((await fetch(origin)).ok) return origin;
+    } catch {
+      await delay(100);
+    }
+  }
+  throw new Error('Vite did not start');
+}
+
+test('Turnstile failure and expiry can be retried with the original URL', async (t) => {
+  const origin = await viteOrigin(t);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const url = 'https://example.com/file?a=%2f';
+  let requests = 0;
+  let submitted = 0;
+  await page.route('**/*', async (route) => {
+    const target = new URL(route.request().url());
+    if (target.hostname === 'challenges.cloudflare.com' && target.pathname.endsWith('/api.js')) {
+      if (requests++ === 0) return route.abort('failed');
+      return route.fulfill({ contentType: 'application/javascript', body: widget });
+    }
+    if (target.origin !== origin) return route.abort();
+    if (target.pathname === '/api/v1/urls') {
+      submitted++;
+      assert.deepEqual(route.request().postDataJSON(), { url, turnstileToken: 'fixture-turnstile-token' });
+      if (submitted === 1) {
+        return route.fulfill({ status: 403, json: { success: false, code: 'turnstile_failed', message: 'Verification failed.' } });
+      }
+      return route.fulfill({ status: 201, json: { success: true, data: { shortUrl: `${origin}/fixture` } } });
+    }
+    if (target.pathname.startsWith('/api/v1/')) return route.fulfill({ json: { success: true, data: {} } });
+    return route.continue();
+  });
+  await page.goto(origin);
+  const input = page.locator('form input');
+  await input.fill(url);
+  const status = page.getByRole('status').filter({ hasText: /Verification (failed|expired)/ });
+  const retry = page.getByRole('button', { name: 'Retry verification' });
+  await status.filter({ hasText: 'Verification failed.' }).waitFor();
+  await retry.click();
+  await page.waitForFunction(() => typeof window.expireFixtureToken === 'function');
+  await status.waitFor({ state: 'hidden' });
+  await page.evaluate(() => window.expireFixtureToken());
+  await status.filter({ hasText: 'Verification expired.' }).waitFor();
+  assert.equal(await input.inputValue(), url);
+  await retry.click();
+  await status.waitFor({ state: 'hidden' });
+  await page.getByText('Waiting for verification…').waitFor({ state: 'hidden' });
+  const submit = page.getByRole('button', { name: 'Submit link' });
+  await submit.click();
+  await status.filter({ hasText: 'Verification failed.' }).waitFor();
+  assert.equal(await input.inputValue(), url);
+  await retry.click();
+  await page.getByText('Waiting for verification…').waitFor({ state: 'hidden' });
+  await submit.click();
+  await page.getByRole('button', { name: /copy/i }).waitFor();
+  assert.equal(submitted, 2);
+});
+
+test('short links verify silently or present the challenge on the redirect page', async (t) => {
+  const origin = await viteOrigin(t);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const destination = 'https://example.com/redirect-test';
+  const submissions = [];
+  const entryRequests = [];
+  page.on('request', (request) => {
+    const target = new URL(request.url());
+    if (target.origin === origin) entryRequests.push(target.pathname);
+  });
+
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    const target = new URL(request.url());
+    if (target.hostname === 'challenges.cloudflare.com' && target.pathname.endsWith('/api.js')) {
+      return route.fulfill({
+        contentType: 'application/javascript',
+        body: `window.turnstile = {
+          render(container, options) {
+            window.redirectWidgetOptions = options;
+            if (options.cData === 'Silent1') {
+              queueMicrotask(() => options.callback('Silent1-token'));
+            } else {
+              options['before-interactive-callback']();
+              const button = document.createElement('button');
+              button.textContent = 'Solve fixture challenge';
+              button.onclick = () => options.callback(options.cData + '-token');
+              container.append(button);
+              window.expireRedirectToken = options['expired-callback'];
+            }
+            return container;
+          },
+          remove(container) { container.replaceChildren(); },
+        };`,
+      });
+    }
+    if (target.href === destination) return route.fulfill({ body: 'Destination' });
+    if (target.origin !== origin) return route.abort();
+    if (target.pathname.startsWith('/api/v1/r/')) {
+      const code = target.pathname.split('/').at(-1);
+      submissions.push(code);
+      assert.equal(request.method(), 'POST');
+      assert.deepEqual(request.postDataJSON(), { turnstileToken: `${code}-token` });
+      if (code === 'Prompt1' && submissions.filter((item) => item === code).length === 1) {
+        return route.fulfill({ status: 403, json: { code: 'turnstile_failed', message: 'Verification failed.' } });
+      }
+      return route.fulfill({ json: { success: true, data: { url: destination } } });
+    }
+    if (target.pathname.startsWith('/api/v1/')) return route.fulfill({ json: { success: true, data: {} } });
+    return route.continue();
+  });
+
+  await page.goto(`${origin}/Silent1`);
+  await page.waitForURL(destination);
+  assert.deepEqual(submissions, ['Silent1']);
+  assert.ok(entryRequests.includes('/src/redirect-main.js'));
+  assert.ok(!entryRequests.includes('/src/main.jsx'));
+  assert.ok(!entryRequests.includes('/src/pages/Blog.jsx'));
+
+  await page.goto(`${origin}/Prompt1`);
+  await page.getByRole('heading', { name: 'Verify to continue' }).waitFor();
+  const widget = await page.evaluate(() => {
+    const { sitekey, appearance, action, cData } = window.redirectWidgetOptions;
+    return { sitekey, appearance, action, cData };
+  });
+  assert.deepEqual(widget, {
+    sitekey: 'fixture-redirect-site-key', appearance: 'interaction-only', action: 'redirect', cData: 'Prompt1',
+  });
+  assert.deepEqual(submissions, ['Silent1']);
+
+  const solve = page.getByRole('button', { name: 'Solve fixture challenge' });
+  const retry = page.getByRole('button', { name: 'Try again' });
+  await page.evaluate(() => window.expireRedirectToken());
+  await page.getByText('Verification expired. Please try again.').waitFor();
+  await retry.click();
+  await solve.click();
+  await page.getByText('Verification failed.').waitFor();
+  await retry.click();
+  await solve.click();
+  await page.waitForURL(destination);
+  assert.deepEqual(submissions, ['Silent1', 'Prompt1', 'Prompt1']);
+});
+
+test('confirmed misses survive refresh and a second tab, with bounded retries and visible challenges', async (t) => {
+  const origin = await viteOrigin(t);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext();
+  const posts = [];
+  const widgets = [];
+  let response = { status: 404, json: { success: false, code: 'short_link_missing', cacheForMs: 10_000 } };
+  const epoch = Date.now();
+  await context.exposeFunction('fixtureRendered', (options) => widgets.push(options));
+  await context.route('**/*', async (route) => {
+    const target = new URL(route.request().url());
+    if (target.hostname === 'challenges.cloudflare.com') {
+      return route.fulfill({ contentType: 'application/javascript', body: `window.turnstile = {
+        render(el, options) {
+          window.fixtureRendered({ code: options.cData, appearance: options.appearance });
+          if (options.appearance === 'always' || options.cData === 'Manual1') {
+            options['before-interactive-callback']();
+            const solve = document.createElement('button');
+            solve.textContent = 'Complete fixture verification';
+            solve.onclick = () => options.callback('verified');
+            el.append(solve);
+          } else queueMicrotask(() => options.callback('verified'));
+          return el;
+        },
+        remove(el) { el.replaceChildren(); },
+      };` });
+    }
+    if (target.origin !== origin) return route.abort();
+    if (target.pathname.startsWith('/api/v1/r/')) {
+      posts.push(target.pathname);
+      assert.deepEqual(route.request().postDataJSON(), { turnstileToken: 'verified' });
+      return route.fulfill(response);
+    }
+    return route.continue();
+  });
+
+  const page = await context.newPage();
+  const second = await context.newPage();
+  const missing = (tab) => tab.getByRole('heading', { name: 'This link went missing.' }).waitFor();
+  const solve = (tab) => tab.getByRole('button', { name: 'Complete fixture verification' }).click();
+  const cooldown = (tab) => tab.getByRole('heading', { name: 'This link is on cooldown' }).waitFor();
+
+  await page.clock.setFixedTime(epoch);
+  await page.goto(origin + '/NoLink');
+  await missing(page);
+  assert.equal(posts.length, 1);
+  await page.clock.setFixedTime(epoch + 4_000);
+  await page.reload();
+  await missing(page);
+  assert.equal(posts.length, 1);
+  assert.equal(widgets.length, 1);
+  await second.clock.setFixedTime(epoch + 8_000);
+  await second.goto(origin + '/NoLink');
+  await second.getByRole('heading', { name: 'Verify to continue' }).waitFor();
+  await solve(second);
+  await cooldown(second);
+  assert.equal(posts.length, 1);
+  assert.deepEqual(widgets.at(-1), { code: 'NoLink', appearance: 'always' });
+
+  // The 10s negative marker and 60s idle history both expire before the cooldown.
+  response = { status: 200, json: { success: true, data: { url: origin + '/recovered.html' } } };
+  await second.clock.setFixedTime(epoch + 10_001);
+  await second.reload();
+  await cooldown(second);
+  await page.clock.setFixedTime(epoch + 107_000);
+  await page.reload();
+  await cooldown(page);
+  assert.equal(posts.length, 1);
+  assert.equal(widgets.length, 2);
+  await page.goto(origin + '/noLink');
+  await page.waitForURL(origin + '/recovered.html');
+  assert.equal(posts.length, 2, 'a different case-sensitive code can still resolve');
+
+  await second.clock.setFixedTime(epoch + 108_000);
+  await second.reload();
+  await second.waitForURL(origin + '/recovered.html');
+  assert.equal(posts.length, 3, 'the original deadline survives visits in either tab');
+
+  response = { status: 404, json: { success: false, code: 'short_link_missing', cacheForMs: 10_000 } };
+  await page.goto(origin + '/Timed1');
+  await missing(page);
+  await page.clock.setFixedTime(epoch + 140_100);
+  await page.reload();
+  await page.getByRole('heading', { name: 'Verify to continue' }).waitFor();
+  assert.equal(posts.length, 4);
+  await solve(page);
+  await cooldown(page);
+  assert.equal(posts.length, 5, 'a fresh confirmed miss after verification starts a cooldown');
+  await second.clock.setFixedTime(epoch + 239_100);
+  await second.goto(origin + '/Timed1');
+  await cooldown(second);
+  assert.equal(posts.length, 5);
+
+  // An interactive first visit can also earn a cooldown, but only on a confirmed miss.
+  response = { status: 503, json: { success: false, message: 'Service temporarily unavailable' } };
+  await second.goto(origin + '/Manual1');
+  await solve(second);
+  await second.getByRole('heading', { name: 'Could not open this link' }).waitFor();
+  response = { status: 404, json: { success: false, code: 'short_link_missing', cacheForMs: 10_000 } };
+  await second.getByRole('button', { name: 'Try again' }).click();
+  await solve(second);
+  await cooldown(second);
+
+  for (const status of [404, 410, 403, 429, 503]) {
+    response = { status, json: { success: false, message: 'Fixture response' } };
+    const count = posts.length;
+    await page.goto(origin + '/Other' + status);
+    const result = page.getByRole('heading', { name: status === 404 || status === 410
+      ? 'This link went missing.' : 'Could not open this link' });
+    await result.waitFor();
+    await page.reload();
+    await result.waitFor();
+    assert.equal(posts.length, count + 2, `uncacheable ${status} is retried`);
+  }
+});

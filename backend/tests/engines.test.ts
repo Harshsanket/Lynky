@@ -20,8 +20,34 @@ const { PairRuleBucket, ProviderEngine, RuleBucket } = await import(
 const { BlocklistEngine } = await import(
   "../service/engines/blocklist.engine.js"
 );
+const { CleanerOrchestrator } = await import("../service/engines/cleaner.orchestrator.js");
 
 const emptyBuckets = { exact: [], prefixes: [], regex: [] };
+
+test("provider and tracker pair rules remove only matching occurrences", () => {
+  const emptyTrackers = {
+    exact: [], prefixes: [], patterns: [], pairExact: [], pairPatterns: [],
+    exceptions: [], excludeHosts: [],
+  };
+  const trackers = new TrackerEngine({
+    lynky: emptyTrackers,
+    external: { ...emptyTrackers, pairExact: ["source=newsletter"] },
+  });
+  const allowlist = new AllowlistEngine({ schemaVersion: 1, global: [], domains: {}, exceptions: {} });
+  const providers = new ProviderEngine({ schemaVersion: 1, providers: [{
+    id: "fixture", urlPattern: "^https://example\\.com/", hostHints: ["example.com"],
+    completeProvider: false, rules: emptyBuckets, pairExact: ["ref=affiliate"],
+    pairPatterns: [], referralMarketing: emptyBuckets, exceptions: [], redirections: [], rawRules: [],
+  }] });
+  const cleaner = new CleanerOrchestrator(trackers, allowlist, providers, {
+    schemaVersion: 1, maxDepth: 4, genericRedirectUnwrap: false,
+    genericUnwrapParameters: [], removeJunkFragments: true,
+  });
+  assert.equal(
+    cleaner.clean("https://example.com/?source=keep&ref=affiliate&source=newsletter&ref=%6bept&source=keep"),
+    "https://example.com/?source=keep&ref=%6bept&source=keep"
+  );
+});
 
 test("TrackerEngine uses exact, prefix, regex, and URL exceptions", () => {
   const engine = new TrackerEngine({

@@ -19,9 +19,6 @@ import { runInBackground } from "../src/utils/background.js";
 interface RolledUpStats {
   totalLinks: number;
   totalRedirects: number;
-  totalClicksAttempts: number;
-  totalClicksSuccess: number;
-  totalClicksFailed: number;
   metricsRolledUpAt?: Date;
   metricsIncompleteMonths?: string[];
 }
@@ -69,9 +66,6 @@ export const getRolledUpStatsSnapshot = async (): Promise<RolledUpStats> => {
   return {
     totalLinks: stats?.totalLinks ?? 0,
     totalRedirects: stats?.totalRedirects ?? 0,
-    totalClicksAttempts: stats?.totalClicksAttempts ?? 0,
-    totalClicksSuccess: stats?.totalClicksSuccess ?? 0,
-    totalClicksFailed: stats?.totalClicksFailed ?? 0,
     ...(stats?.metricsRolledUpAt ? { metricsRolledUpAt: stats.metricsRolledUpAt } : {}),
     ...(stats?.metricsIncompleteMonths?.length ? { metricsIncompleteMonths: stats.metricsIncompleteMonths } : {}),
   };

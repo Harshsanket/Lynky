@@ -1,0 +1,6 @@
+export const scopedTrafficEnv = {
+  API_RATE_LIMIT_PER_HOUR: "200",
+  API_RATE_LIMIT_PER_15_MIN: "60",
+  SYSADMIN_RATE_LIMIT_PER_HOUR: "60",
+  SYSADMIN_RATE_LIMIT_PER_15_MIN: "30",
+};

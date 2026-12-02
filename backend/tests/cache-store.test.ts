@@ -123,8 +123,7 @@ const minuteInput = (
   ttlSeconds: 7200,
   epoch: "100",
   route: "/test",
-  durationMs: 12,
-  fields: { requests: 1 },
+  fields: { status4xx: 1 },
   ...overrides,
 });
 
@@ -143,26 +142,10 @@ test("recordMinuteMetrics writes every whitelisted field and both sets", async (
     assert.equal(hash[field], "1", field);
   }
 
-  assert.equal(hash.minMs, "12");
-  assert.equal(hash.maxMs, "12");
+  assert.equal(hash.minMs, undefined);
+  assert.equal(hash.maxMs, undefined);
   assert.deepEqual(await store.sMembers(input.pendingKey), ["100"]);
   assert.deepEqual(await store.sMembers(input.routesKey), ["/test"]);
-});
-
-test("recordMinuteMetrics keeps min/max improvements only", async () => {
-  const store = new MemoryCacheStore();
-  const input = minuteInput();
-
-  await store.recordMinuteMetrics(input);
-  await store.recordMinuteMetrics({ ...input, durationMs: 5 });
-  await store.recordMinuteMetrics({ ...input, durationMs: 20 });
-  await store.recordMinuteMetrics({ ...input, durationMs: 10 });
-
-  const hash = await store.hGetAll(input.key);
-
-  assert.equal(hash.requests, "4");
-  assert.equal(hash.minMs, "5");
-  assert.equal(hash.maxMs, "20");
 });
 
 test("recordMinuteMetrics applies the TTL to the hash and both sets", async () => {
@@ -174,7 +157,7 @@ test("recordMinuteMetrics applies the TTL to the hash and both sets", async () =
 
     await store.recordMinuteMetrics(input);
 
-    assert.equal((await store.hGetAll(input.key)).requests, "1");
+    assert.equal((await store.hGetAll(input.key)).status4xx, "1");
     assert.deepEqual(await store.sMembers(input.pendingKey), ["100"]);
     assert.deepEqual(await store.sMembers(input.routesKey), ["/test"]);
 
@@ -201,14 +184,14 @@ test("recordMinuteMetrics rejects invalid fields and deltas before writing", asy
   await assert.rejects(
     () =>
       store.recordMinuteMetrics(
-        minuteInput({ fields: { requests: 1.5 } })
+        minuteInput({ fields: { status4xx: 1.5 } })
       ),
     /invalid minute metric delta/
   );
   await assert.rejects(
     () =>
-      store.recordMinuteMetrics(minuteInput({ durationMs: -1 })),
-    /invalid minute metric duration/
+      store.recordMinuteMetrics(minuteInput({ fields: { requests: 1 } })),
+    /unexpected minute metric field/
   );
 
   assert.deepEqual(await store.hGetAll("metrics:100:/test"), {});

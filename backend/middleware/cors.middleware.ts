@@ -30,6 +30,7 @@ export const corsMiddleware = cors({
     "Authorization",
     "Accept",
     "Mcp-Session-Id",
+    "MCP-Protocol-Version",
     "X-Request-Id",
     "X-CSRF-Token",
   ],

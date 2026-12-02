@@ -5,9 +5,11 @@ export interface StreamMetricEvent {
   epoch: number;
   recordedAt: number;
   route: string;
-  durationMs: number;
+  /** Present in batches queued before HTTP latency accounting was retired. */
+  durationMs?: number;
   fields: Record<string, number>;
-  click?: { codeHash: string; success: boolean };
+  /** New successes use null so older drainers count them without matching a link. */
+  click?: { success: boolean; codeHash: string | null };
 }
 
 export interface StreamMetricBatch {

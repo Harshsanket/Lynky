@@ -282,10 +282,6 @@ const SysAdminDashboard = ({ session, onExpired, onLogout }) => {
   const cache = metrics?.cache ?? {};
   const errors = metrics?.errors ?? [];
   const shortCodeExhausted = metrics?.shortCodeExhausted ?? 0;
-  const latency = metrics?.latency ?? {
-    create: {},
-    redirect: {},
-  };
   const metricsTelemetry = Array.isArray(metrics?.telemetry)
     ? metrics.telemetry
     : [];
@@ -542,16 +538,8 @@ const SysAdminDashboard = ({ session, onExpired, onLogout }) => {
             value={formatNumber(stats.totalLinks)}
           />
           <MetricCard
-            label="successful clicks"
-            value={formatNumber(stats.totalClicksSuccess)}
-          />
-          <MetricCard
-            label="short-link requests"
-            value={formatNumber(stats.totalClicksAttempts)}
-          />
-          <MetricCard
-            label="failed clicks"
-            value={formatNumber(stats.totalClicksFailed)}
+            label="successful redirects"
+            value={formatNumber(stats.totalRedirects)}
           />
           <MetricCard
             label="short-code exhaustion (24h)"
@@ -559,18 +547,8 @@ const SysAdminDashboard = ({ session, onExpired, onLogout }) => {
             hint="real 503s after all attempts"
           />
           <MetricCard
-            label="web and REST generation latency (24h)"
-            value={`${formatNumber(latency.create?.avgMs)} ms`}
-            hint={`min ${formatNumber(latency.create?.minMs)} / max ${formatNumber(latency.create?.maxMs)} ms`}
-          />
-          <MetricCard
-            label="redirect latency (24h)"
-            value={`${formatNumber(latency.redirect?.avgMs)} ms`}
-            hint={`min ${formatNumber(latency.redirect?.minMs)} / max ${formatNumber(latency.redirect?.maxMs)} ms`}
-          />
-          <MetricCard
-            label="cache hit / miss (24h)"
-            value={`${formatNumber(cache.cacheHit)} / ${formatNumber(cache.cacheMiss)}`}
+            label="redirect cache hits (24h)"
+            value={formatNumber(cache.cacheHit)}
           />
         </div>
       </section>

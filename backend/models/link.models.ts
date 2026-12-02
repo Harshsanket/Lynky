@@ -11,8 +11,6 @@ import mongoose, { Document, Schema } from "mongoose";
  *   `ENCRYPTION_KEY`, used to dedupe identical links without exposing a bare
  *   hash oracle. It is also unique, so the database — not a prior read —
  *   guarantees one record per destination under concurrent writes.
- * - `visitCount` / `lastVisitedAt` are approximate click counters flushed from
- *   Redis pending buckets.
  * - `expiresAt` carries a TTL index so MongoDB auto-deletes expired records.
  */
 export interface ILink extends Document {
@@ -29,8 +27,6 @@ export interface ILink extends Document {
   codeSalt?: string | null;
   originalUrl: string;
   urlHash: string;
-  visitCount: number;
-  lastVisitedAt: Date | null;
   createdAt: Date;
   expiresAt: Date;
 }
@@ -73,17 +69,6 @@ const linkSchema = new Schema<ILink>(
       unique: true,
       index: true,
       trim: true,
-    },
-
-    visitCount: {
-      type: Number,
-      default: 0,
-      min: 0,
-    },
-
-    lastVisitedAt: {
-      type: Date,
-      default: null,
     },
 
     expiresAt: {
