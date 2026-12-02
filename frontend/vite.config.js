@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { TURNSTILE_SCRIPT_SRC } from './src/lib/turnstile.js'
 import { readRedirectCode } from './src/lib/redirect-path.js'
 
 export default defineConfig(({ mode }) => {
@@ -45,6 +46,13 @@ export default defineConfig(({ mode }) => {
       tailwindcss(),
       {
         name: 'lynky-short-link-page',
+        transformIndexHtml(_html, ctx) {
+          if (ctx.path !== '/redirect.html' || !env.VITE_TURNSTILE_REDIRECT_SITE_KEY?.trim()) return
+          return [
+            { tag: 'link', attrs: { rel: 'preconnect', href: new URL(TURNSTILE_SCRIPT_SRC).origin }, injectTo: 'head-prepend' },
+            { tag: 'link', attrs: { rel: 'preload', as: 'script', href: TURNSTILE_SCRIPT_SRC }, injectTo: 'head-prepend' },
+          ]
+        },
         configureServer(server) {
           server.middlewares.use(rewriteRedirect)
         },

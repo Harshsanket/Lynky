@@ -100,9 +100,26 @@ test('short links verify silently or present the challenge on the redirect page'
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const marks = [];
+  page.on('console', (msg) => {
+    if (msg.text().startsWith('redirect-marks ')) marks.push(JSON.parse(msg.text().slice(15)));
+  });
+  await page.addInitScript(() => {
+    const mark = performance.mark.bind(performance);
+    performance.mark = (name, options) => {
+      const entry = mark(name, options);
+      if (name === 'lynky.redirect.handoff') {
+        const stages = performance.getEntriesByType('mark').map((item) => item.name)
+          .filter((stage) => stage.startsWith('lynky.redirect.')).map((stage) => stage.slice('lynky.redirect.'.length));
+        console.debug('redirect-marks ' + JSON.stringify(stages));
+      }
+      return entry;
+    };
+  });
   const destination = 'https://example.com/redirect-test';
   const submissions = [];
   const entryRequests = [];
+  let scriptRequests = 0;
   page.on('request', (request) => {
     const target = new URL(request.url());
     if (target.origin === origin) entryRequests.push(target.pathname);
@@ -112,6 +129,7 @@ test('short links verify silently or present the challenge on the redirect page'
     const request = route.request();
     const target = new URL(request.url());
     if (target.hostname === 'challenges.cloudflare.com' && target.pathname.endsWith('/api.js')) {
+      scriptRequests++;
       return route.fulfill({
         contentType: 'application/javascript',
         body: `window.turnstile = {
@@ -152,6 +170,9 @@ test('short links verify silently or present the challenge on the redirect page'
   await page.goto(`${origin}/Silent1`);
   await page.waitForURL(destination);
   assert.deepEqual(submissions, ['Silent1']);
+  assert.equal(scriptRequests, 1, 'preload and widget share one script download');
+  assert.deepEqual(marks[0], ['attempt', 'visit-checked', 'script-ready', 'widget-render', 'token',
+    'post-start', 'post-end', 'cleanup-start', 'handoff']);
   assert.ok(entryRequests.includes('/src/redirect-main.js'));
   assert.ok(!entryRequests.includes('/src/main.jsx'));
   assert.ok(!entryRequests.includes('/src/pages/Blog.jsx'));
@@ -166,6 +187,10 @@ test('short links verify silently or present the challenge on the redirect page'
     sitekey: 'fixture-redirect-site-key', appearance: 'interaction-only', action: 'redirect', cData: 'Prompt1',
   });
   assert.deepEqual(submissions, ['Silent1']);
+  assert.equal(scriptRequests, 2, 'each redirect document downloads the script once');
+  const initiator = await page.evaluate(() => performance.getEntriesByType('resource')
+    .find((entry) => entry.name.startsWith('https://challenges.cloudflare.com/turnstile/'))?.initiatorType);
+  assert.equal(initiator, 'link');
 
   const solve = page.getByRole('button', { name: 'Solve fixture challenge' });
   const retry = page.getByRole('button', { name: 'Try again' });

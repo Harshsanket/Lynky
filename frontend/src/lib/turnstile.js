@@ -1,4 +1,4 @@
-const TURNSTILE_SCRIPT_SRC =
+export const TURNSTILE_SCRIPT_SRC =
   'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
 
 let turnstileScriptPromise = null;
