@@ -74,7 +74,10 @@ export interface AppEnv {
   CLICK_FLUSH_INTERVAL_MS: number;
   CLICK_PENDING_TTL_SECONDS: number;
   SYSADMIN_RECOVERY_PEPPER: string | undefined;
+  TURNSTILE_HOME_ENABLED: boolean;
+  TURNSTILE_SYSADMIN_ENABLED: boolean;
   TURNSTILE_SECRET_KEY: string | undefined;
+  TURNSTILE_REDIRECT_ENABLED: boolean;
   TURNSTILE_REDIRECT_SECRET_KEY: string | undefined;
   TURNSTILE_HOSTNAMES: string[];
   TURNSTILE_FAILURE_MODE: "open" | "closed";
@@ -550,11 +553,21 @@ export const loadEnv = (
   }
 
   /* ------------------------------------------------------------------------ */
-  /*  Cloudflare Turnstile (optional; enforced when TURNSTILE_SECRET_KEY set) */
+  /*  Cloudflare Turnstile */
   /* ------------------------------------------------------------------------ */
 
   const TURNSTILE_SECRET_KEY =
     source.TURNSTILE_SECRET_KEY?.trim() || undefined;
+  const turnstileEnabled = (name: string): boolean => {
+    const value = source[name]?.trim();
+    if (value !== "true" && value !== "false") {
+      throw new Error(`${name} must be set to true or false`);
+    }
+    return value === "true";
+  };
+  const TURNSTILE_HOME_ENABLED = turnstileEnabled("TURNSTILE_HOME_ENABLED");
+  const TURNSTILE_REDIRECT_ENABLED = turnstileEnabled("TURNSTILE_REDIRECT_ENABLED");
+  const TURNSTILE_SYSADMIN_ENABLED = turnstileEnabled("TURNSTILE_SYSADMIN_ENABLED");
   const TURNSTILE_REDIRECT_SECRET_KEY =
     source.TURNSTILE_REDIRECT_SECRET_KEY?.trim() || undefined;
 
@@ -670,7 +683,10 @@ export const loadEnv = (
     CLICK_FLUSH_INTERVAL_MS,
     CLICK_PENDING_TTL_SECONDS,
     SYSADMIN_RECOVERY_PEPPER,
+    TURNSTILE_HOME_ENABLED,
+    TURNSTILE_SYSADMIN_ENABLED,
     TURNSTILE_SECRET_KEY,
+    TURNSTILE_REDIRECT_ENABLED,
     TURNSTILE_REDIRECT_SECRET_KEY,
     TURNSTILE_HOSTNAMES,
     TURNSTILE_FAILURE_MODE: TURNSTILE_FAILURE_MODE as "open" | "closed",

@@ -19,6 +19,7 @@ Object.assign(process.env, {
   EXPIRATION_DAYS: "3",
   INTERNAL_PROXY_SECRET: proxySecret,
   TURNSTILE_SECRET_KEY: "fixture-home-secret",
+  TURNSTILE_REDIRECT_ENABLED: "true",
   TURNSTILE_REDIRECT_SECRET_KEY: redirectSecret,
   UPSTASH_REDIS_REST_URL: "https://redis.example",
   UPSTASH_REDIS_REST_TOKEN: "fixture-redis-token",
@@ -112,7 +113,15 @@ test("production releases a hot destination only after verifying the redirect to
   try {
     assert.equal((await resolveLink("accepted")).status, 503);
     assert.equal(verifier.mock.callCount(), 6);
+
+    env.TURNSTILE_REDIRECT_ENABLED = false;
+    const unverified = await resolveLink();
+    assert.equal(unverified.status, 200);
+    assert.equal(unverified.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await unverified.json(), { success: true, data: { url: destination } });
+    assert.equal(verifier.mock.callCount(), 6);
   } finally {
+    env.TURNSTILE_REDIRECT_ENABLED = true;
     env.TURNSTILE_REDIRECT_SECRET_KEY = redirectSecret;
   }
 });

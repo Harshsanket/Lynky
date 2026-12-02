@@ -15,6 +15,7 @@ Object.assign(process.env, {
   FRONTEND_URL: frontend,
   EXPIRATION_DAYS: "3",
   INTERNAL_PROXY_SECRET: proxySecret,
+  TURNSTILE_HOME_ENABLED: "true",
   TURNSTILE_SECRET_KEY: "test-turnstile-secret",
   TURNSTILE_HOSTNAMES: "lynky.example",
   TURNSTILE_FAILURE_MODE: "open",

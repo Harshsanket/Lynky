@@ -33,6 +33,11 @@ export const requireFrontendWebRequest = (
 };
 
 export const verifyWebCreate = async (req: Request, res: Response, next: NextFunction) => {
+  if (!env.TURNSTILE_HOME_ENABLED) {
+    next();
+    return;
+  }
+
   const startedAt = performance.now();
   const body = req.body ?? {};
 

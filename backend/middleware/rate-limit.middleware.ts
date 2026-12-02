@@ -170,7 +170,7 @@ export const rateLimitMiddleware = async (
     res.locals.redisDegraded = true;
     res.locals.metricsSuppressed = true;
 
-    // Existing links keep Turnstile and a tighter database admission budget.
+    // Redirects use a tighter database admission budget during Redis outages.
     const publicRead = (req.method === "GET" || req.method === "HEAD") &&
       /^\/api\/v1\/(?:status|stats)\/?$/.test(path);
     if (publicRead || (redirectCode && allowEmergency("redirect")) ||

@@ -48,6 +48,9 @@ jobs:
 
     env:
       VITE_API_URL: /api/v1
+      VITE_TURNSTILE_HOME_ENABLED: "false"
+      VITE_TURNSTILE_REDIRECT_ENABLED: "false"
+      VITE_TURNSTILE_SYSADMIN_ENABLED: "false"
       VITE_SHORT_URL: https://short-lynky-hs.vercel.app
 
     defaults:

@@ -7,7 +7,7 @@ Lynky cleans known tracking parameters from a URL before it is shared, shortens 
 
 ## What's new
 
-- Short links open on a standalone page. Turnstile verifies resolution, Vercel Runtime Cache serves hot and missing links, and public status and stats can use the CDN.
+- Short links open on a standalone page with optional Turnstile verification. Vercel Runtime Cache serves hot and missing links, and public status and stats can use the CDN.
 - REST, iPhone Shortcuts, and MCP share API rate limits and a monthly usage budget. Sysadmin has separate limits and uses passkeys with recovery codes.
 - Request and click metrics share a Redis stream with hourly MongoDB rollups. Sysadmin shows provider usage, the next refresh time, and an on-demand refresh.
 - The engineering blog keeps the Mumbai production timings and records the 100,000-link Docker run, quota behavior, and recovery findings.
@@ -184,21 +184,29 @@ Dataset families are standardized under `backend/config/trackers/`, `backend/con
 
 The frontend routes `/api/v1/:path*` and `/sysadmin/api/:path*` to `BACKEND_ORIGIN` through `frontend/middleware.js`. Set `VITE_API_URL=/api/v1` and the same `INTERNAL_PROXY_SECRET` on both projects. Browser, iPhone Shortcut, and MCP client calls use the frontend hostname. Direct backend calls return `403` except for `/health` and `/ready`, which are available to operational probes. The backend returns `503` for application requests when the production proxy secret is missing. Set `VITE_SITE_URL` to the public site origin and `VITE_SHORT_URL` to the public short-link origin before building.
 
-The production web form requires a matching `INTERNAL_PROXY_SECRET` on both Vercel projects, `VITE_TURNSTILE_SITE_KEY` on the frontend, and `TURNSTILE_SECRET_KEY` on the backend. The form submits through the frontend origin configured by `FRONTEND_URL`. Missing verification configuration or a provider outage returns `503` for web creation. API keys belong on `/api/v1/api/urls` and `/api/v1/mcp`.
+The production web form requires a matching `INTERNAL_PROXY_SECRET` on both Vercel projects and submits through the origin configured by `FRONTEND_URL`. API keys belong on `/api/v1/api/urls` and `/api/v1/mcp`.
 
-For short-link redirects, create a separate **Managed** Turnstile widget for the `PUBLIC_URL` hostname. Set its site key as `VITE_TURNSTILE_REDIRECT_SITE_KEY` on the frontend and its secret as `TURNSTILE_REDIRECT_SECRET_KEY` on the backend before releasing both builds. To limit visible challenges to redirects, set the existing homepage and Sysadmin recovery widget to **Invisible** in Cloudflare.
+Set each Turnstile flag explicitly to `true` or `false` in local and deployed environments. Match the frontend and backend values for each flow. Missing or invalid flags stop the frontend build or backend startup.
 
-The redirect page gets a token and sends it in a JSON body to `POST /api/v1/r/:code`. The backend checks the token's hostname, redirect action, and short code before it releases the destination. A missing production key or unavailable verifier stops the redirect. Leave both redirect keys unset to use the local resolver without Turnstile.
+| Flow | Frontend build variable | Backend runtime variable |
+| --- | --- | --- |
+| Homepage web shortening | `VITE_TURNSTILE_HOME_ENABLED` | `TURNSTILE_HOME_ENABLED` |
+| Short-link redirects | `VITE_TURNSTILE_REDIRECT_ENABLED` | `TURNSTILE_REDIRECT_ENABLED` |
+| Sysadmin recovery | `VITE_TURNSTILE_SYSADMIN_ENABLED` | `TURNSTILE_SYSADMIN_ENABLED` |
+
+For a rollout with verification on for homepage shortening and Sysadmin recovery and off for redirects, set both homepage flags to `true`, both redirect flags to `false`, and both Sysadmin flags to `true`. Add these values to the matching Vercel projects and environments before deploying this release. Deploy the backend first, then rebuild and deploy the frontend so Vite embeds the new values.
+
+A disabled flow skips widget loading, token submission and server verification. Sysadmin recovery still requires the backup code and passkey enrollment. When homepage or Sysadmin verification is enabled, configure their shared widget using `VITE_TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`. For redirects, configure a separate Managed widget for the `PUBLIC_URL` hostname using `VITE_TURNSTILE_REDIRECT_SITE_KEY` and `TURNSTILE_REDIRECT_SECRET_KEY`. The enabled resolver checks the token's hostname, action and short code.
 
 ### Redirect caching and scheduled metrics
 
 The frontend serves a separate static `redirect.html` for short links. It loads the
-redirect UI and Turnstile without the main app bundle. The two public summary
+redirect UI without the main app bundle. The two public summary
 GETs return explicit CDN cache headers through dedicated frontend functions.
 The backend still authenticates the frontend proxy. Resolver and Sysadmin
 responses use `no-store`.
 
-When `VITE_TURNSTILE_REDIRECT_SITE_KEY` is configured, the redirect HTML
+When redirect verification and its frontend site key are configured, the redirect HTML
 preconnects to Cloudflare and preloads the explicit-render Turnstile script.
 The widget renders after the local missing-link checks and shares the preloaded
 download with the script loader.
@@ -224,15 +232,15 @@ Widget-render-to-token medians remained about 1.55–1.57 seconds. These results
 are an initial measurement, with browser verification and resolver routing
 remaining candidates for further investigation.
 
-The Vercel backend defaults to `REDIRECT_CACHE_MODE=runtime`. After Turnstile,
-it uses Runtime Cache for encrypted destinations and repeat misses. Positive
+The Vercel backend defaults to `REDIRECT_CACHE_MODE=runtime`.
+It uses Runtime Cache for encrypted destinations and repeat misses. Positive
 entries start with a 60-second TTL capped by the link's expiry. Confirmed
 misses use a 10-second TTL and a per-instance admission cap. A resolved link
 can enter the cache after its first MongoDB read.
 
 The browser remembers a confirmed missing code for up to 10 seconds across
-same-origin tabs. Repeated visits to that code trigger Turnstile on the third
-attempt or after 30 seconds of repeated attempts. If verification succeeds and
+same-origin tabs. With redirect verification enabled, repeated visits to that
+code trigger Turnstile on the third attempt or after 30 seconds of repeated attempts. If verification succeeds and
 the code is still missing, the browser applies a 100-second cooldown for that
 code. Each backend instance keeps at most 10,000 missing codes. A new code at
 capacity evicts the oldest entry. The next lookup after expiry retries storage.
@@ -342,7 +350,7 @@ npm start
 
 ## Sysadmin setup
 
-Use a MongoDB replica set and set `SYSADMIN_RECOVERY_PEPPER` in the backend environment and the operator shell. Use the same `ENCRYPTION_KEY` and `FRONTEND_URL` for the operator command and the backend. Keep those secrets in the deployment's secret store. Configure Turnstile for the production frontend before relying on the recovery path.
+Use a MongoDB replica set and set `SYSADMIN_RECOVERY_PEPPER` in the backend environment and the operator shell. Use the same `ENCRYPTION_KEY` and `FRONTEND_URL` for the operator command and the backend. Keep those secrets in the deployment's secret store. Set matching frontend and backend Turnstile flags for Sysadmin recovery.
 
 From the repository root, with the new admin rollout gated, run:
 
@@ -358,7 +366,7 @@ If your passkey is unavailable, open `/sysadmin/recover`. The eight-character co
 
 The local Docker run created 100,000 unique short codes in 70.6 seconds with no first-attempt failures. It exercised web, REST, MCP, and signed-in Sysadmin traffic using disposable MongoDB and Redis. The test raised short-window caps and simulated managed services. See the engineering blog for latency distributions and the eight failure scenarios.
 
-Before releasing, verify the frontend proxy, both Turnstile widgets, passkey enrollment and recovery, the signed hourly QStash delivery, and live provider meters in a preview. Keep the encryption key stable during the upgrade and test the deployment against a MongoDB replica set.
+Before releasing, verify the frontend proxy, the web and recovery Turnstile flows, passkey enrollment, the signed hourly QStash delivery, and live provider meters in a preview. Keep the encryption key stable during the upgrade and test the deployment against a MongoDB replica set.
 
 The fault tests exposed two release risks. MongoDB can reject writes while `/ready` stays green or web creation returns `500`. The resident rollup worker can fail after MongoDB reconnects, and a single batch can run past its loop budget. Confirm durable writes and a successful rollup after recovery before routing traffic back.
 

@@ -15,7 +15,9 @@ const widget = `window.turnstile = {
   remove() {},
 };`;
 
-async function viteOrigin(t) {
+async function viteOrigin(t, {
+  home = 'true', redirect = 'true', sysadmin = 'false',
+} = {}) {
   const listener = createServer().listen(0, '127.0.0.1');
   await once(listener, 'listening');
   const { port } = listener.address();
@@ -27,6 +29,9 @@ async function viteOrigin(t) {
       VITE_API_URL: '/api/v1',
       VITE_SHORT_URL: origin,
       VITE_TURNSTILE_SITE_KEY: 'fixture-site-key',
+      VITE_TURNSTILE_HOME_ENABLED: home,
+      VITE_TURNSTILE_REDIRECT_ENABLED: redirect,
+      VITE_TURNSTILE_SYSADMIN_ENABLED: sysadmin,
       VITE_TURNSTILE_REDIRECT_SITE_KEY: 'fixture-redirect-site-key',
     },
     stdio: 'ignore',
@@ -320,4 +325,88 @@ test('confirmed misses survive refresh and a second tab, with bounded retries an
     await result.waitFor();
     assert.equal(posts.length, count + 2, `uncacheable ${status} is retried`);
   }
+});
+
+test('redirect verification can be disabled even when the site key is configured', async (t) => {
+  const origin = await viteOrigin(t, { redirect: 'false' });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const destination = 'https://example.com/unverified-redirect';
+  const requests = [];
+  let scriptRequests = 0;
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.hostname === 'challenges.cloudflare.com') {
+      scriptRequests++;
+      return route.abort();
+    }
+    if (url.href === destination) return route.fulfill({ body: 'Destination' });
+    if (!url.pathname.startsWith('/api/v1/r/')) return route.continue();
+
+    requests.push(url.pathname);
+    assert.equal(request.method(), 'POST');
+    assert.deepEqual(request.postDataJSON(), {});
+    if (url.pathname.endsWith('/Missing1')) {
+      return route.fulfill({ status: 404, json: { success: false, code: 'short_link_missing', cacheForMs: 10_000 } });
+    }
+    if (url.pathname.endsWith('/Expired1')) {
+      return route.fulfill({ status: 410, json: { success: false } });
+    }
+    return route.fulfill({ json: { success: true, data: { url: destination } } });
+  });
+
+  await page.clock.setFixedTime(Date.now());
+  const missing = page.getByRole('heading', { name: 'This link went missing.' });
+  for (let visit = 0; visit < 4; visit++) {
+    await page.goto(origin + '/Missing1');
+    await missing.waitFor();
+  }
+  assert.deepEqual(requests, ['/api/v1/r/Missing1']);
+  await page.goto(origin + '/Expired1');
+  await missing.waitFor();
+  await page.goto(origin + '/Valid1');
+  await page.waitForURL(destination);
+  assert.deepEqual(requests, ['/api/v1/r/Missing1', '/api/v1/r/Expired1', '/api/v1/r/Valid1']);
+  assert.equal(scriptRequests, 0);
+});
+
+test('disabled homepage and Sysadmin recovery submit without loading Turnstile', async (t) => {
+  const origin = await viteOrigin(t, { home: 'false', redirect: 'false', sysadmin: 'false' });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  let scriptRequests = 0;
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.hostname === 'challenges.cloudflare.com') {
+      scriptRequests++;
+      return route.abort();
+    }
+    if (url.pathname === '/api/v1/urls' && request.method() === 'POST') {
+      assert.deepEqual(request.postDataJSON(), { url: 'https://example.com/file' });
+      return route.fulfill({ json: { success: true, data: { shortUrl: origin + '/Valid1' } } });
+    }
+    if (url.pathname.endsWith('/sysadmin/api/auth/status')) {
+      return route.fulfill({ json: { success: true, data: { active: true } } });
+    }
+    if (url.pathname.endsWith('/sysadmin/api/auth/recovery')) {
+      assert.deepEqual(request.postDataJSON(), { code: 'ABCDEFGH' });
+      return route.fulfill({ json: { success: true, data: { stage: 'register' } } });
+    }
+    if (url.pathname.startsWith('/api/v1/')) return route.fulfill({ json: { success: true, data: {} } });
+    return route.continue();
+  });
+
+  await page.goto(origin);
+  await page.locator('form input').fill('https://example.com/file');
+  await page.getByRole('button', { name: 'Submit link' }).click();
+  await page.getByRole('button', { name: /copy/i }).waitFor();
+  await page.goto(origin + '/sysadmin/recover');
+  await page.getByLabel('Backup code').fill('ABCDEFGH');
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await page.getByRole('button', { name: 'Create passkey' }).waitFor();
+  assert.equal(scriptRequests, 0);
 });

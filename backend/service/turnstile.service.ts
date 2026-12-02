@@ -31,7 +31,6 @@ export interface VerifyTurnstileInput {
 
 export interface VerifyTurnstileResult {
   verified: boolean;
-  skipped?: boolean;
   degraded?: boolean;
 }
 
@@ -61,15 +60,11 @@ export const verifyTurnstileToken = async ({
   const failClosed = failOnError || env.isProduction || env.TURNSTILE_FAILURE_MODE === "closed";
   const hostnames = hostname ? [hostname] : env.TURNSTILE_HOSTNAMES;
 
-  if (env.isProduction && (!secret || hostnames.length === 0)) {
+  if (!secret || (env.isProduction && hostnames.length === 0)) {
     throw new TurnstileVerificationError(
       "Verification service is temporarily unavailable. Please try again.",
       503
     );
-  }
-
-  if (!secret) {
-    return { verified: true, skipped: true };
   }
 
   const trimmedToken = typeof token === "string" ? token.trim() : "";

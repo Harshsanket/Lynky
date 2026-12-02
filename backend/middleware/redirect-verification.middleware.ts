@@ -15,6 +15,11 @@ export const verifyRedirect = async (
   res: Response,
   next: NextFunction
 ): Promise<void> => {
+  if (!env.TURNSTILE_REDIRECT_ENABLED) {
+    next();
+    return;
+  }
+
   try {
     await timeRedirectStage(res, "siteverify", () => verifyTurnstileToken({
       token: req.body?.turnstileToken,

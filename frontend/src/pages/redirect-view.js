@@ -3,8 +3,8 @@ import { loadTurnstileScript } from "../lib/turnstile.js";
 import { beginMissingLinkVisit, forgetMissingLink, checkAfterVerification, rememberConfirmedMiss } from "../lib/missing-links.js";
 import "./redirect.css";
 
-const siteKey = (import.meta.env.VITE_TURNSTILE_REDIRECT_SITE_KEY ?? "").trim();
-const verificationUnavailable = import.meta.env.PROD && !siteKey;
+const verificationEnabled = import.meta.env.VITE_TURNSTILE_REDIRECT_ENABLED?.trim() === "true";
+const siteKey = import.meta.env.VITE_TURNSTILE_REDIRECT_SITE_KEY?.trim();
 const mark = (stage) => performance.mark(`lynky.redirect.${stage}`);
 const verificationFailed = "Verification failed. Please try again.";
 
@@ -23,7 +23,7 @@ export function mountRedirect(root, code) {
       <h1>Checking this link</h1>
       <p hidden></p>
     </div>
-    <div class="redirect-widget"></div>
+    ${verificationEnabled ? '<div class="redirect-widget"></div>' : ""}
     <span class="redirect-spinner" aria-hidden="true"></span>
     <button type="button" hidden>Try again</button>
     <a href="/" hidden>Back to Lynky</a>
@@ -42,8 +42,8 @@ export function mountRedirect(root, code) {
     description.textContent = message;
     description.hidden = !message;
     spinner.hidden = state !== "waiting";
-    widget.hidden = state === "error" || state === "missing";
-    retry.hidden = state !== "error" || verificationUnavailable;
+    if (widget) widget.hidden = state === "error" || state === "missing";
+    retry.hidden = state !== "error";
     home.hidden = state !== "missing";
   }
 
@@ -73,7 +73,7 @@ export function mountRedirect(root, code) {
       signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
     }
 
-    const { cached, challenge, cooldownUntil } = await beginMissingLinkVisit(code);
+    const { cached, challenge, cooldownUntil } = await beginMissingLinkVisit(code, verificationEnabled);
     if (signal.aborted) return;
     mark("visit-checked");
     if (cooldownUntil) {
@@ -82,10 +82,6 @@ export function mountRedirect(root, code) {
     }
     if (cached && !challenge) {
       showMissing();
-      return;
-    }
-    if (verificationUnavailable || (challenge && !siteKey)) {
-      show("Could not open this link", "Verification is temporarily unavailable.", "error");
       return;
     }
     if (challenge) show("Verify to continue", "Complete the check to retry this link.", "challenge");
@@ -106,7 +102,7 @@ export function mountRedirect(root, code) {
       const passedChallenge = challenged && Boolean(turnstileToken);
       const current = await checkAfterVerification(code, passedChallenge);
       if (signal.aborted) return;
-      if (current.cooldownUntil) {
+      if (verificationEnabled && current.cooldownUntil) {
         showCooldown(current.cooldownUntil);
         return;
       }
@@ -152,7 +148,8 @@ export function mountRedirect(root, code) {
               && Number.isFinite(error.data.cacheForMs) && error.data.cacheForMs >= 0) {
             // Deduct transit time so an older server miss never gains a new TTL.
             const remaining = Math.min(10_000, error.data.cacheForMs) - (performance.now() - requestStart);
-            const deadline = await rememberConfirmedMiss(code, Date.now() + Math.max(0, Math.floor(remaining)), passedChallenge);
+            const until = Date.now() + Math.max(0, Math.floor(remaining));
+            const deadline = await rememberConfirmedMiss(code, until, passedChallenge, verificationEnabled);
             if (signal.aborted) return;
             if (deadline) {
               showCooldown(deadline);
@@ -166,7 +163,7 @@ export function mountRedirect(root, code) {
       }
     };
 
-    if (!siteKey) {
+    if (!verificationEnabled) {
       void resolve();
       return;
     }

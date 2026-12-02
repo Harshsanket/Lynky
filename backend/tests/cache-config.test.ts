@@ -1,3 +1,4 @@
+import { disabledTurnstileEnv } from "./fixtures/turnstile-env.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -32,6 +33,7 @@ const readEnvFile = (filePath: string): Record<string, string> => {
 };
 
 const baseEnv = {
+  ...disabledTurnstileEnv,
   MONGODB_URI: "mongodb://127.0.0.1:27017/lynky-test",
   ENCRYPTION_KEY: "test-encryption-key-0123456789abcdef",
   PUBLIC_URL: "http://localhost:5001",

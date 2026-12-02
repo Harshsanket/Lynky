@@ -67,6 +67,8 @@ test('Sysadmin enrolls a passkey, rotates sessions, and recovers once with the P
     ENCRYPTION_KEY: randomBytes(32).toString('base64'), EXPIRATION_DAYS: '30',
     SYSADMIN_RECOVERY_PEPPER: randomBytes(32).toString('hex'), TURNSTILE_SECRET_KEY: 'fixture-secret',
     VITE_SHORT_URL: origin, VITE_TURNSTILE_SITE_KEY: 'fixture-site-key',
+    TURNSTILE_HOME_ENABLED: 'false', TURNSTILE_REDIRECT_ENABLED: 'false', TURNSTILE_SYSADMIN_ENABLED: 'true',
+    VITE_TURNSTILE_HOME_ENABLED: 'false', VITE_TURNSTILE_REDIRECT_ENABLED: 'false', VITE_TURNSTILE_SYSADMIN_ENABLED: 'true',
     METRICS_MODE: 'stream', QSTASH_METRICS_URL: 'http://localhost/internal/metrics/drain',
     QSTASH_CURRENT_SIGNING_KEY: 'fixture-current', QSTASH_NEXT_SIGNING_KEY: 'fixture-next',
   });

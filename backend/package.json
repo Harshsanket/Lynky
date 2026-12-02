@@ -7,7 +7,7 @@
   "type": "module",
   "main": "dist/src/server.js",
   "scripts": {
-    "test": "node --import tsx --test tests/*.test.ts",
+    "test": "node --import tsx --import ./tests/fixtures/turnstile-env.ts --test tests/*.test.ts",
     "dev": "tsx watch src/server.ts",
     "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && node scripts/copy-config.mjs && npm run config:compile",
     "start": "node dist/src/server.js",

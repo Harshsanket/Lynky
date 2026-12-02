@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
 import { getPasskeyOptions, getSysadminAuthStatus, startSysadminRecovery, startSysadminSetup, verifyPasskey } from '../api/admin.api';
-import { TURNSTILE_SITE_KEY } from '../lib/config';
+import { SYSADMIN_TURNSTILE_ENABLED, TURNSTILE_SITE_KEY } from '../lib/config';
 import { loadTurnstileScript } from '../lib/turnstile';
 import GuideLink from '../components/GuideLink';
 import SysadminPage from '../components/SysadminPage';
@@ -35,7 +35,6 @@ function RecoveryChallenge({ onToken }) {
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (!TURNSTILE_SITE_KEY) return undefined;
     let disposed = false;
     let widgetId;
     let instance;
@@ -63,10 +62,6 @@ function RecoveryChallenge({ onToken }) {
     return () => { disposed = true; if (widgetId !== undefined) instance.remove(widgetId); };
   }, [onToken, attempt]);
 
-  if (!TURNSTILE_SITE_KEY) {
-    return import.meta.env.PROD ? <p role="alert" className="text-sm text-dirty">Recovery verification is unavailable.</p> : null;
-  }
-
   return (
     <div>
       <div ref={element} />
@@ -81,6 +76,7 @@ function RecoveryChallenge({ onToken }) {
 
 export default function SysAdminEnroll({ mode }) {
   const recovering = mode === 'recovery';
+  const requiresVerification = recovering && SYSADMIN_TURNSTILE_ENABLED;
   const [stage, setStage] = useState('loading');
   const [secret, setSecret] = useState('');
   const [token, setToken] = useState('');
@@ -121,14 +117,15 @@ export default function SysAdminEnroll({ mode }) {
 
   const begin = (event) => {
     event.preventDefault();
+    if (requiresVerification && !token) return;
     return run(async () => {
       try {
-        if (recovering) await startSysadminRecovery(secret, token);
+        if (recovering) await startSysadminRecovery(secret, requiresVerification ? token : undefined);
         else await startSysadminSetup(secret.trim());
         setSecret('');
         setStage('register');
       } finally {
-        if (recovering) { setToken(''); setChallengeVersion((value) => value + 1); }
+        if (requiresVerification) { setToken(''); setChallengeVersion((value) => value + 1); }
       }
     });
   };
@@ -173,8 +170,8 @@ export default function SysAdminEnroll({ mode }) {
                 <input type="password" value={secret} onChange={(event) => setSecret(event.target.value)} autoComplete="off" required
                   maxLength={recovering ? 8 : 43} className="border border-border bg-bg-alt px-3 py-2 font-mono" />
               </label>
-              {recovering && <RecoveryChallenge key={challengeVersion} onToken={setToken} />}
-              <button className={actionStyle} disabled={busy || (recovering && (TURNSTILE_SITE_KEY || import.meta.env.PROD) && !token)}>
+              {requiresVerification && <RecoveryChallenge key={challengeVersion} onToken={setToken} />}
+              <button className={actionStyle} disabled={busy || (requiresVerification && !token)}>
                 {busy ? 'Verifying…' : 'Continue'}
               </button>
             </form>

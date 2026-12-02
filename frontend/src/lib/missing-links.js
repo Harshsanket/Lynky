@@ -36,7 +36,12 @@ async function editEntry(code, change, create = false) {
   }
 }
 
-export async function beginMissingLinkVisit(code) {
+export async function beginMissingLinkVisit(code, verificationEnabled = true) {
+  if (!verificationEnabled) {
+    const entry = await editEntry(code, (previous) => previous);
+    return { cached: Boolean(entry && entry.until > Date.now()) };
+  }
+
   const entry = await editEntry(code, (previous, now) =>
     !previous?.cooldownUntil && previous?.until > now ? { ...previous, failures: previous.failures + 1, lastAt: now } : previous);
   const now = Date.now();
@@ -55,9 +60,9 @@ export async function checkAfterVerification(code, passedChallenge) {
   return { cached: Boolean(entry && entry.until > Date.now()), cooldownUntil: entry?.cooldownUntil };
 }
 
-export async function rememberConfirmedMiss(code, until, passedChallenge) {
+export async function rememberConfirmedMiss(code, until, passedChallenge, verificationEnabled = true) {
   const entry = await editEntry(code, (previous, now) => {
-    if (previous?.cooldownUntil) return previous;
+    if (verificationEnabled && previous?.cooldownUntil) return previous;
     return {
       code,
       firstAt: previous?.firstAt ?? now,

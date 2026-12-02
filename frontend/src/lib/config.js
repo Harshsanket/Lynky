@@ -30,10 +30,6 @@ export const API_BASE_URL = stripTrailingSlash(
   new URL(env.VITE_API_URL || '/api/v1', SITE_URL).href,
 );
 
-export const TURNSTILE_SITE_KEY = (
-  env.VITE_TURNSTILE_SITE_KEY ?? ''
-).trim();
-
-export const REDIRECT_TURNSTILE_SITE_KEY = (
-  env.VITE_TURNSTILE_REDIRECT_SITE_KEY ?? ''
-).trim();
+export const HOME_TURNSTILE_ENABLED = env.VITE_TURNSTILE_HOME_ENABLED?.trim() === 'true';
+export const SYSADMIN_TURNSTILE_ENABLED = env.VITE_TURNSTILE_SYSADMIN_ENABLED?.trim() === 'true';
+export const TURNSTILE_SITE_KEY = env.VITE_TURNSTILE_SITE_KEY?.trim();

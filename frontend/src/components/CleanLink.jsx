@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 
 import { createShortUrl } from '../api/url.api';
-import { TURNSTILE_SITE_KEY } from '../lib/config';
+import { HOME_TURNSTILE_ENABLED, TURNSTILE_SITE_KEY } from '../lib/config';
 import { loadTurnstileScript } from '../lib/turnstile';
 import { validateUrlInput, MESSAGES } from '../lib/url-validation';
 
@@ -48,7 +48,7 @@ function UrlCleaner() {
   const turnstileWidgetIdRef = useRef(null);
 
   useEffect(() => {
-    if (!TURNSTILE_SITE_KEY || result) return undefined;
+    if (!HOME_TURNSTILE_ENABLED || result) return undefined;
 
     let cancelled = false;
 
@@ -147,7 +147,7 @@ function UrlCleaner() {
       return;
     }
 
-    if (TURNSTILE_SITE_KEY && !turnstileToken) {
+    if (HOME_TURNSTILE_ENABLED && !turnstileToken) {
       setError(true);
       setErrorMessage(
         'Please complete the verification check and try again.',
@@ -162,7 +162,7 @@ function UrlCleaner() {
     setCopied(false);
 
     try {
-      const response = await createShortUrl(url, turnstileToken);
+      const response = await createShortUrl(url, HOME_TURNSTILE_ENABLED ? turnstileToken : undefined);
 
       setResult(response.data.shortUrl);
 
@@ -175,16 +175,15 @@ function UrlCleaner() {
       setErrorMessage(
         error?.data?.message || error?.message || 'Unable to shorten this URL.',
       );
-      if (error?.data?.code === 'turnstile_failed') {
-        setVerification('failed');
-      } else if (TURNSTILE_SITE_KEY) {
-        retryVerification({ clearError: false });
+      if (HOME_TURNSTILE_ENABLED) {
+        if (error?.data?.code === 'turnstile_failed') setVerification('failed');
+        else retryVerification({ clearError: false });
       }
     } finally {
       inFlightRef.current = false;
       setLoading(false);
       triggerCooldown();
-      setTurnstileToken('');
+      if (HOME_TURNSTILE_ENABLED) setTurnstileToken('');
     }
   }
 
@@ -236,7 +235,7 @@ function UrlCleaner() {
 
   function handleClear() {
     setInput('');
-    if (result) setVerification('pending');
+    if (HOME_TURNSTILE_ENABLED && result) setVerification('pending');
     setResult(null);
     setError(false);
     setErrorMessage('');
@@ -414,7 +413,7 @@ function UrlCleaner() {
           </div>
         </form>
 
-        {TURNSTILE_SITE_KEY && !result && (
+        {HOME_TURNSTILE_ENABLED && !result && (
           <div className="mt-3">
             <div ref={turnstileContainerRef} />
             {verification !== 'ready' && (

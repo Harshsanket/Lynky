@@ -1,3 +1,4 @@
+import { disabledTurnstileEnv } from "./fixtures/turnstile-env.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -5,6 +6,7 @@ import { loadEnv } from "../src/config/env-loader.js";
 import { scopedTrafficEnv } from "./fixtures/traffic-limits.js";
 
 const baseEnv = {
+  ...disabledTurnstileEnv,
   MONGODB_URI: "mongodb://127.0.0.1:27017/lynky-test",
   ENCRYPTION_KEY: "test-encryption-key-0123456789abcdef",
   PUBLIC_URL: "http://localhost:5001",
@@ -314,4 +316,18 @@ test("ALLOW_PRIVATE_SUFFIXES accepts 1/true in any case", () => {
 
     assert.equal(env.ALLOW_PRIVATE_SUFFIXES, false, value);
   }
+});
+
+test("requires an explicit Turnstile setting for every flow", () => {
+  for (const flag of Object.keys(disabledTurnstileEnv)) {
+    for (const value of [undefined, "", "0", "maybe"]) {
+      assert.throws(() => loadEnv({ ...baseEnv, [flag]: value }),
+        new RegExp(`${flag} must be set to true or false`));
+    }
+  }
+
+  const configured = loadEnv({ ...baseEnv, TURNSTILE_SYSADMIN_ENABLED: "true" });
+  assert.equal(configured.TURNSTILE_HOME_ENABLED, false);
+  assert.equal(configured.TURNSTILE_REDIRECT_ENABLED, false);
+  assert.equal(configured.TURNSTILE_SYSADMIN_ENABLED, true);
 });

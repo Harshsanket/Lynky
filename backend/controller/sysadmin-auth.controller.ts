@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import { ipKeyGenerator } from "express-rate-limit";
+import { env } from "../src/config/env.js";
 import { getClientIp } from "../middleware/proxy-auth.middleware.js";
 import {
   ADMIN_BROWSER_COOKIE, ADMIN_SESSION_COOKIE, AdminAuthError, activatePasskey, activationOptions,
@@ -56,8 +57,10 @@ export const beginSetup = route((req, res) => withProofLimit(req, "setup", 5, as
   return { stage: "register" };
 }));
 export const beginRecovery = route((req, res) => withProofLimit(req, "recovery", 5, async () => {
-  await verifyTurnstileToken({ token: req.body?.turnstileToken, action: "sysadmin_recovery",
-    hostname: new URL(getAdminOrigin()).hostname, failOnError: true });
+  if (env.TURNSTILE_SYSADMIN_ENABLED) {
+    await verifyTurnstileToken({ token: req.body?.turnstileToken, action: "sysadmin_recovery",
+      hostname: new URL(getAdminOrigin()).hostname, failOnError: true });
+  }
   await reserveAdminAttempt("recovery-global", "global", 60);
   await startEnrollment("recovery", req.body?.code, binding(req, res));
   res.clearCookie(ADMIN_SESSION_COOKIE, clearSessionCookieOptions());

@@ -19,6 +19,20 @@ export default defineConfig(({ mode }) => {
     )
   }
 
+  for (const [flag, key] of [
+    ['VITE_TURNSTILE_HOME_ENABLED', 'VITE_TURNSTILE_SITE_KEY'],
+    ['VITE_TURNSTILE_REDIRECT_ENABLED', 'VITE_TURNSTILE_REDIRECT_SITE_KEY'],
+    ['VITE_TURNSTILE_SYSADMIN_ENABLED', 'VITE_TURNSTILE_SITE_KEY'],
+  ]) {
+    const value = env[flag]?.trim()
+    if (value !== 'true' && value !== 'false') {
+      throw new Error(`${flag} must be set to true or false`)
+    }
+    if (value === 'true' && !env[key]?.trim()) {
+      throw new Error(`${key} is required when ${flag}=true`)
+    }
+  }
+
   const siteUrl = (
     env.VITE_SITE_URL || 'http://localhost:5173'
   ).replace(/\/$/, '')
@@ -47,7 +61,7 @@ export default defineConfig(({ mode }) => {
       {
         name: 'lynky-short-link-page',
         transformIndexHtml(_html, ctx) {
-          if (ctx.path !== '/redirect.html' || !env.VITE_TURNSTILE_REDIRECT_SITE_KEY?.trim()) return
+          if (ctx.path !== '/redirect.html' || env.VITE_TURNSTILE_REDIRECT_ENABLED?.trim() !== 'true') return
           return [
             { tag: 'link', attrs: { rel: 'preconnect', href: new URL(TURNSTILE_SCRIPT_SRC).origin }, injectTo: 'head-prepend' },
             { tag: 'link', attrs: { rel: 'preload', as: 'script', href: TURNSTILE_SCRIPT_SRC }, injectTo: 'head-prepend' },
