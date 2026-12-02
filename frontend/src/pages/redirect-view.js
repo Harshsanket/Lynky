@@ -5,6 +5,7 @@ import "./redirect.css";
 
 const siteKey = (import.meta.env.VITE_TURNSTILE_REDIRECT_SITE_KEY ?? "").trim();
 const verificationUnavailable = import.meta.env.PROD && !siteKey;
+const mark = (stage) => performance.mark(`lynky.redirect.${stage}`);
 const verificationFailed = "Verification failed. Please try again.";
 
 export function mountRedirect(root, code) {
@@ -52,6 +53,7 @@ export function mountRedirect(root, code) {
     stopAttempt();
     const controller = new AbortController();
     const { signal } = controller;
+    mark("attempt");
     const startedAt = performance.now();
     let settled = false;
     let turnstile;
@@ -73,6 +75,7 @@ export function mountRedirect(root, code) {
 
     const { cached, challenge, cooldownUntil } = await beginMissingLinkVisit(code);
     if (signal.aborted) return;
+    mark("visit-checked");
     if (cooldownUntil) {
       showCooldown(cooldownUntil);
       return;
@@ -99,6 +102,7 @@ export function mountRedirect(root, code) {
       settled = true;
       // A challenge on a cached miss can finish locally. A destination still
       // requires a verified POST once the miss expires.
+      if (turnstileToken) mark("token");
       const passedChallenge = challenged && Boolean(turnstileToken);
       const current = await checkAfterVerification(code, passedChallenge);
       if (signal.aborted) return;
@@ -111,13 +115,14 @@ export function mountRedirect(root, code) {
         return;
       }
       show("Checking this link");
+      mark("post-start");
       const requestStart = performance.now();
       try {
         const response = await api(`/r/${encodeURIComponent(code)}`, {
           method: "POST",
           body: JSON.stringify({ turnstileToken }),
           signal,
-        });
+        }).finally(() => mark("post-end"));
         if (signal.aborted) return;
 
         const destination = new URL(response?.data?.url);
@@ -134,8 +139,12 @@ export function mountRedirect(root, code) {
             // Local diagnostics cannot block navigation.
           }
         }
+        mark("cleanup-start");
         await forgetMissingLink(code);
-        if (!signal.aborted) window.location.replace(destination.href);
+        if (!signal.aborted) {
+          mark("handoff");
+          window.location.replace(destination.href);
+        }
       } catch (error) {
         if (signal.aborted) return;
         if (error?.status === 404 || error?.status === 410) {
@@ -164,7 +173,9 @@ export function mountRedirect(root, code) {
 
     loadTurnstileScript().then((instance) => {
       if (signal.aborted) return;
+      mark("script-ready");
       turnstile = instance;
+      mark("widget-render");
       widgetId = turnstile.render(widget, {
         sitekey: siteKey,
         action: "redirect",
@@ -176,6 +187,7 @@ export function mountRedirect(root, code) {
         "refresh-timeout": "manual",
         "before-interactive-callback": () => {
           if (signal.aborted || settled) return;
+          mark("interactive");
           challenged = true;
           show("Verify to continue", "Complete the check to open this link.", "challenge");
         },

@@ -1,3 +1,4 @@
+import { timeRedirectStage } from "../src/utils/redirect-timing.js";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import type { NextFunction, Request, Response } from "express";
 import { env } from "../src/config/env.js";
@@ -129,10 +130,13 @@ export const rateLimitMiddleware = async (
   try {
     if (env.isProduction && !canUseRedis()) throw new Error("Redis circuit open");
     if (redirectCode && env.REDIRECT_CACHE_MODE === "legacy") {
-      res.locals.redirectCacheRaw = await recordRedirectTrafficAndReadCache(redirectCode);
+      res.locals.redirectCacheRaw = await timeRedirectStage(res, "redis_admission_cache",
+        () => recordRedirectTrafficAndReadCache(redirectCode));
       return next();
     }
-    const result = await recordHourlyTraffic(scope, units);
+    const result = redirectCode
+      ? await timeRedirectStage(res, "redis_admission", () => recordHourlyTraffic(scope, units))
+      : await recordHourlyTraffic(scope, units);
     if (!scope) return next();
 
     const hourLimit = env.TRAFFIC_LIMITS[scope].perHour;

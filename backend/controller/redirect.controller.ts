@@ -1,3 +1,4 @@
+import { timeRedirectStage } from "../src/utils/redirect-timing.js";
 import type { Request, Response } from "express";
 import { env } from "../src/config/env.js";
 import { decryptUrl } from "../service/encryption.service.js";
@@ -110,9 +111,9 @@ export const redirectToOriginalUrl = async (
     const cacheStart = performance.now();
     const degraded = res.locals.redisDegraded === true;
     const { tier, cacheFallback, link: cached, missing } =
-      env.REDIRECT_CACHE_MODE === "legacy" && !degraded
-        ? await readLegacyRedirectCache(res, code)
-        : await getRedirectCacheEntry(code);
+      await timeRedirectStage(res, "redirect_cache", () => env.REDIRECT_CACHE_MODE === "legacy" && !degraded
+        ? readLegacyRedirectCache(res, code)
+        : getRedirectCacheEntry(code));
     cacheLookupMs = performance.now() - cacheStart;
 
     if (cached) {
@@ -168,7 +169,7 @@ export const redirectToOriginalUrl = async (
 
     try {
       const mongoStart = performance.now();
-      link = await resolveColdLink(code, degraded || cacheFallback);
+      link = await timeRedirectStage(res, "mongo_lookup", () => resolveColdLink(code, degraded || cacheFallback));
       mongoLookupMs = performance.now() - mongoStart;
     } catch (error) {
       res.locals.metricsSuppressed = true;

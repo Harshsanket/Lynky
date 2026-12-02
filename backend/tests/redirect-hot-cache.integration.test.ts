@@ -47,6 +47,10 @@ const makeResponse = (): any => ({
   redirectUrl: null,
   headers: {},
 
+  append(name: string, value: string) {
+    (this.headers[name] ??= []).push(value);
+  },
+
   setHeader(name: string, value: string) {
     this.headers[name] = value;
     return this;

@@ -100,6 +100,11 @@ test("production releases a hot destination only after verifying the redirect to
   const accepted = await resolveLink("accepted");
   assert.equal(accepted.status, 200);
   assert.equal(accepted.headers.get("cache-control"), "no-store");
+  const timings = accepted.headers.get("server-timing") ?? "";
+  assert.match(timings, /redis_admission_cache;dur=[\d.]+/);
+  assert.match(timings, /siteverify;dur=[\d.]+/);
+  assert.match(timings, /redirect_cache;dur=[\d.]+/);
+  assert.ok(accepted.headers.get("x-request-id"));
   assert.deepEqual(await accepted.json(), { success: true, data: { url: destination } });
   assert.equal(verifier.mock.callCount(), 6);
 

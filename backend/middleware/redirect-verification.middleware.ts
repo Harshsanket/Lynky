@@ -1,3 +1,4 @@
+import { timeRedirectStage } from "../src/utils/redirect-timing.js";
 import type { NextFunction, Request, Response } from "express";
 import { env } from "../src/config/env.js";
 import { setMetricErrorCode } from "../service/metrics.service.js";
@@ -15,14 +16,14 @@ export const verifyRedirect = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    await verifyTurnstileToken({
+    await timeRedirectStage(res, "siteverify", () => verifyTurnstileToken({
       token: req.body?.turnstileToken,
       secret: env.TURNSTILE_REDIRECT_SECRET_KEY ?? null,
       action: REDIRECT_TURNSTILE_ACTION,
       hostname: shortLinkHostname,
       expectedCData: req.params.code,
       failOnError: true,
-    });
+    }));
   } catch (error) {
     if (!(error instanceof TurnstileVerificationError)) throw error;
 
