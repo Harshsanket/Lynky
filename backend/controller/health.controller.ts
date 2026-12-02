@@ -19,16 +19,8 @@ export const healthController = (_req: Request, res: Response) => {
   });
 };
 
-/**
- * Readiness: compiled config, blocklist state, and database availability.
- * A Redis-only outage degrades the body while the instance can still serve traffic.
- *
- * A passive `readyState` check would report 503 on healthy instances that
- * have not served a DB route yet (or whose idle Atlas socket was dropped).
- * When not connected, the probe makes one shared connect attempt with a hard
- * 3-second cap, then re-reads the state and reports honestly.
- */
 const DB_PROBE_TIMEOUT_MS = 3000;
+const DB_PROBE_TTL_MS = 1000;
 
 type ReadyRuntime = {
   artifacts: {
@@ -47,12 +39,11 @@ type ReadyRuntime = {
 };
 
 type ReadyDeps = {
+  pingDatabase?: () => Promise<unknown>;
   connectDatabase?: () => Promise<unknown>;
   getRuntime?: () => ReadyRuntime;
   getCacheStatus?: typeof getCacheStatus;
 };
-
-let dbProbe: Promise<void> | null = null;
 
 const withTimeout = async <T>(
   promise: Promise<T>,
@@ -77,25 +68,6 @@ const withTimeout = async <T>(
   }
 };
 
-const probeDatabase = (
-  connect: () => Promise<unknown>
-): Promise<void> => {
-  if (dbProbe) {
-    return dbProbe;
-  }
-
-  dbProbe = withTimeout(
-    Promise.resolve().then(connect),
-    DB_PROBE_TIMEOUT_MS
-  )
-    .then(() => undefined)
-    .finally(() => {
-      dbProbe = null;
-    });
-
-  return dbProbe;
-};
-
 export const createReadyController = (
   deps: ReadyDeps = {}
 ) => {
@@ -103,19 +75,39 @@ export const createReadyController = (
   const getRuntime = deps.getRuntime ?? getEngineRuntime;
   const getCache = deps.getCacheStatus ?? getCacheStatus;
 
-  return async (_req: Request, res: Response) => {
-    if (mongoose.connection.readyState !== 1) {
-      try {
-        await probeDatabase(connect);
-      } catch {
-        // The re-read below produces the honest 503; a failed probe is
-        // reported through the existing db status field, not a new shape.
-      }
-    }
+  const ping = deps.pingDatabase ?? (async () => {
+    const db = mongoose.connection.db;
+    if (!db) throw new Error("Database unavailable");
+    await db.command({ ping: 1 }, { timeoutMS: DB_PROBE_TIMEOUT_MS });
+  });
+  let pending: Promise<boolean> | undefined;
+  let cached = false;
+  let validUntil = 0;
 
+  const probeDatabase = (): Promise<boolean> => {
+    if (pending) return pending;
+    if (Date.now() < validUntil && (!cached || mongoose.connection.readyState === 1)) {
+      return Promise.resolve(cached);
+    }
+    const probe = async () => {
+      if (mongoose.connection.readyState !== 1) await connect();
+      await ping();
+    };
+    pending = withTimeout(probe(), DB_PROBE_TIMEOUT_MS)
+      .then(() => true, () => false)
+      .then((available) => {
+        cached = available;
+        validUntil = Date.now() + DB_PROBE_TTL_MS;
+        pending = undefined;
+        return available;
+      });
+    return pending;
+  };
+
+  return async (_req: Request, res: Response) => {
+    const [databaseReady, cache] = await Promise.all([probeDatabase(), getCache()]);
     const runtime = getRuntime();
     const blocklistState = runtime.blocklist.getState();
-    const databaseReady = mongoose.connection.readyState === 1;
 
     const config = {
       status: "ok",
@@ -131,7 +123,6 @@ export const createReadyController = (
         : {}),
     };
 
-    const cache = await getCache();
     const ready =
       config.status === "ok" &&
       blocklist.status === "ok" &&

@@ -308,8 +308,12 @@ try {
     await flushBackgroundTasksForTests();
     assert.equal(linkReads - beforeReads, 1);
     assert.equal(runtimeWrites - beforeWrites, 1);
-    assert.equal(JSON.parse([...runtimeValues.values()][0].value).expiresAt !== undefined, true);
-    assert.ok(!JSON.parse([...runtimeValues.values()][0].value).originalUrl.includes("https://"));
+    const runtimeKey = `lynky-redirect-v2$${hashCode(code)}`;
+    const cachedValue = runtimeValues.get(runtimeKey).value;
+    const [identity, payload] = cachedValue.split("\n");
+    assert.equal(identity, hashCode(code));
+    assert.ok(JSON.parse(payload).expiresAt);
+    assert.ok(!JSON.parse(payload).originalUrl.includes("https://"));
 
     const baseline = { ...redisCommands };
     const beforeWarm = runtimeReadsServed;
@@ -362,7 +366,7 @@ try {
     assert.equal((await resolveLink(path)).status, 404);
     assert.equal((await resolveLink(path)).status, 404);
     await flushBackgroundTasksForTests();
-    assert.ok([...runtimeValues.values()].some(({ value }) => typeof value === "string" && /^missing:\d+$/.test(value)));
+    assert.ok([...runtimeValues.values()].some(({ value }) => typeof value === "string" && value.startsWith(hashCode(code) + "\nmissing:")));
     assert.equal((await resolveLink(path)).status, 404);
     assert.equal(linkReads - missingReads, 1);
     await Link.collection.insertOne(stored);

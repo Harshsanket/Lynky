@@ -15,13 +15,14 @@ import { getCacheStore } from "./redis.client.js";
 import { canUseRedis, hasRedisHeadroom } from "./redis-quota.service.js";
 import { logWarn } from "./logger.js";
 
-const cache = getCache({ namespace: "lynky-redirect-v1" });
+const cache = getCache({ namespace: "lynky-redirect-v2", keyHashFunction: (digest) => digest });
 const POSITIVE_TTL_SECONDS = 60;
 const NEGATIVE_TTL_SECONDS = 10;
 const RUNTIME_RETRY_MS = 30_000;
 const MAX_SHARED_NEGATIVES_PER_MINUTE = 8;
 
-const MISSING = "missing";
+// A fixed prefix binds both positive and negative payloads to their lookup identity.
+const runtimeValue = (digest: string, payload: string) => `${digest}\n${payload}`;
 type CacheTier = "runtime" | "redis" | "mongo";
 
 export interface RedirectCacheResult {
@@ -50,9 +51,10 @@ export const getRedirectCacheEntry = async (code: string): Promise<RedirectCache
   const mode = env.REDIRECT_CACHE_MODE;
   if (mode === "runtime" && Date.now() >= runtimeUnavailableUntil) {
     try {
-      const stored = await cache.get(hashCode(code));
-      // Older deployments stored a bare marker with no transferable lifetime.
-      if (stored === MISSING) return { tier: "runtime", cacheFallback: false, link: null, missing: { confirmed: true, expiresAt: 0 } };
+      const digest = hashCode(code);
+      const raw = await cache.get(digest);
+      const prefix = runtimeValue(digest, "");
+      const stored = typeof raw === "string" && raw.startsWith(prefix) ? raw.slice(prefix.length) : null;
       if (typeof stored === "string" && stored.startsWith("missing:")) {
         const expiresAt = Number(stored.slice("missing:".length));
         if (Number.isSafeInteger(expiresAt) && expiresAt > Date.now()) {
@@ -90,7 +92,7 @@ export const cacheResolvedRedirect = async (
     let pending = positivePending.get(key);
     if (!pending) {
       pending = Promise.resolve(negativePending.get(key))
-        .then(() => cache.set(key, serializeCachedLink(link), { ttl, tags: [tag(key)], name: "" }))
+        .then(() => cache.set(key, runtimeValue(key, serializeCachedLink(link)), { ttl, tags: [tag(key)], name: "" }))
         .catch(onRuntimeError)
         .finally(() => positivePending.delete(key));
       positivePending.set(key, pending);
@@ -122,7 +124,7 @@ export const cacheRepeatedMissingRedirect = async (code: string): Promise<void> 
 
   // Consume the local hint. The shared marker covers subsequent requests.
   clearNegative(code);
-  const pending = cache.set(key, `missing:${miss.expiresAt}`, {
+  const pending = cache.set(key, runtimeValue(key, `missing:${miss.expiresAt}`), {
     ttl: Math.max(1, Math.ceil((miss.expiresAt - Date.now()) / 1000)), tags: [tag(key)], name: "",
   })
     .catch(onRuntimeError)

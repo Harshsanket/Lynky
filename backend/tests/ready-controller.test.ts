@@ -57,6 +57,7 @@ const fakeResponse = () => {
 const controller = (connectDatabase: () => Promise<unknown>) =>
   createReadyController({
     connectDatabase,
+    pingDatabase: async () => {},
     getRuntime: () => runtime,
     getCacheStatus: async () => cache,
   });
