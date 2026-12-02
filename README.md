@@ -198,6 +198,32 @@ GETs return explicit CDN cache headers through dedicated frontend functions.
 The backend still authenticates the frontend proxy. Resolver and Sysadmin
 responses use `no-store`.
 
+When `VITE_TURNSTILE_REDIRECT_SITE_KEY` is configured, the redirect HTML
+preconnects to Cloudflare and preloads the explicit-render Turnstile script.
+The widget renders after the local missing-link checks and shares the preloaded
+download with the script loader.
+
+Browser Performance marks use the `lynky.redirect.` prefix. Capture them before
+destination navigation. The `handoff` mark's `startTime` measures navigation
+start through Lynky's call to `location.replace()`. Other marks cover attempt
+startup, local checks, script readiness, widget rendering, interactive challenges,
+the token callback, the resolver POST, and cleanup. Resolver responses expose
+`Server-Timing` durations for Redis admission, Siteverify, cache lookup, and
+MongoDB lookup when needed. Use `X-Request-Id` to correlate a response with
+backend logs. These spans cover selected operations, so remaining POST time
+also includes network transit and uninstrumented work.
+
+A December 2, 2026 preview comparison used one backend and the same existing
+link for 20 sequential browser attempts, split evenly between the original
+loading order and early loading. Successful navigation-handoff medians were
+2.36 seconds and 2.38 seconds respectively. The original revision completed
+10 of 10 attempts; early loading completed 8 of 10, with two interactive
+challenges reaching the test's 20-second timeout. Early loading worked, but
+this small, sequential sample established no measurable overall speedup.
+Widget-render-to-token medians remained about 1.55–1.57 seconds. These results
+are an initial measurement, with browser verification and resolver routing
+remaining candidates for further investigation.
+
 The Vercel backend defaults to `REDIRECT_CACHE_MODE=runtime`. After Turnstile,
 it uses Runtime Cache for encrypted destinations and repeat misses. Positive
 entries start with a 60-second TTL capped by the link's expiry. Confirmed
