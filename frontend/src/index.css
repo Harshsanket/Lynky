@@ -1,6 +1,7 @@
 @import url("https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;0,9..144,600;1,9..144,500&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap");
 
 @import "tailwindcss";
+@import "./theme.css";
 
 /* ---- Reset ---- */
 
@@ -21,25 +22,6 @@ img,
 svg {
   display: block;
   max-width: 100%;
-}
-
-/* ---- Design tokens ---- */
-
-:root {
-  --color-bg: #f1ece0;
-  --color-bg-alt: #fbf8f1;
-  --color-ink: #2b2620;
-  --color-ink-soft: #6b6255;
-
-  --color-clean: #4f7a68;
-  --color-clean-soft: #e4ebe4;
-  --color-dirty: #b2563c;
-
-  --color-border: #ddd5c4;
-
-  --font-display: "Fraunces", ui-serif, Georgia, serif;
-  --font-body: "Inter", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
 body {

@@ -7,47 +7,57 @@ const verificationEnabled = import.meta.env.VITE_TURNSTILE_REDIRECT_ENABLED?.tri
 const siteKey = import.meta.env.VITE_TURNSTILE_REDIRECT_SITE_KEY?.trim();
 const mark = (stage) => performance.mark(`lynky.redirect.${stage}`);
 const verificationFailed = "Verification failed. Please try again.";
+const checkingMessage = "You’ll be redirected automatically.";
 
 export function mountRedirect(root, code) {
-  if (!code) {
-    root.innerHTML = `<main class="redirect-card" aria-label="Lynky">
-      <h1>This link went missing.</h1><p>The short link is unavailable or expired.</p>
-      <a href="/">Back to Lynky</a>
-    </main>`;
-    return () => { root.replaceChildren(); };
-  }
+  root.innerHTML = `<div class="redirect-page">
+    <main class="redirect-main">
+      <div class="redirect-card" data-state="waiting">
+        <span class="redirect-mark" aria-hidden="true">
+          <svg width="40" height="40" viewBox="0 0 48 48" fill="none" stroke="currentColor"
+            stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" focusable="false">
+            <path d="M24 5c5 4 10 6 16 7v10c0 10-6.5 17-16 21-9.5-4-16-11-16-21V12c6-1 11-3 16-7Z" />
+            <path class="redirect-mark-check" d="m17 24 5 5 9-10" />
+            <path class="redirect-mark-alert" d="M24 17v8m0 5v.5" />
+          </svg>
+        </span>
+        <p class="redirect-credit">Protected by <strong>lynky</strong></p>
+        <div class="redirect-status" role="status" aria-atomic="true">
+          <h1>Checking this link</h1>
+          <p>${checkingMessage}</p>
+        </div>
+        ${verificationEnabled ? '<div class="redirect-widget"></div>' : ""}
+        <span class="redirect-spinner" aria-hidden="true"></span>
+        <div class="redirect-actions">
+          <button type="button" hidden>Try again</button>
+        </div>
+      </div>
+    </main>
+  </div>`;
 
-  root.innerHTML = `<main class="redirect-card" aria-label="Lynky">
-    <span class="redirect-mark" aria-hidden="true">✓</span>
-    <div role="status" aria-live="polite">
-      <h1>Checking this link</h1>
-      <p hidden></p>
-    </div>
-    ${verificationEnabled ? '<div class="redirect-widget"></div>' : ""}
-    <span class="redirect-spinner" aria-hidden="true"></span>
-    <button type="button" hidden>Try again</button>
-    <a href="/" hidden>Back to Lynky</a>
-  </main>`;
-
-  const heading = root.querySelector("h1");
-  const description = root.querySelector("p");
-  const widget = root.querySelector(".redirect-widget");
-  const spinner = root.querySelector(".redirect-spinner");
-  const retry = root.querySelector("button");
-  const home = root.querySelector("a");
+  const card = root.querySelector(".redirect-card");
+  const heading = card.querySelector("h1");
+  const description = card.querySelector(".redirect-status p");
+  const widget = card.querySelector(".redirect-widget");
+  const spinner = card.querySelector(".redirect-spinner");
+  const retry = card.querySelector("button");
   let stopAttempt = () => {};
 
-  function show(title, message = "", state = "waiting") {
+  function show(title, message = checkingMessage, state = "waiting") {
     heading.textContent = title;
     description.textContent = message;
-    description.hidden = !message;
+    card.dataset.state = state;
     spinner.hidden = state !== "waiting";
     if (widget) widget.hidden = state === "error" || state === "missing";
     retry.hidden = state !== "error";
-    home.hidden = state !== "missing";
   }
 
   const showMissing = () => show("This link went missing.", "The short link is unavailable or expired.", "missing");
+
+  if (!code) {
+    showMissing();
+    return () => { root.replaceChildren(); };
+  }
 
   async function verify() {
     stopAttempt();

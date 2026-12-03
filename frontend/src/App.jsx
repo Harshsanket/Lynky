@@ -19,11 +19,11 @@ const TempMetrics = import.meta.env.DEV ? lazy(() => import("./pages/TempMetrics
 
 function RedirectRoute() {
   const code = readRedirectCode(useLocation().pathname);
-  return code ? <Redirect code={code} /> : <NotFound />;
+  return code ? <Redirect code={code} /> : <Layout />;
 }
 
 /**
- * App — route table. All pages render inside `Layout` (header/footer shell).
+ * App — site pages use the shared layout and short links use the redirect shell.
  */
 function App() {
   return (
@@ -42,8 +42,10 @@ function App() {
           <Route path="/sysadmin/recover" element={<SysAdminEnroll key="recovery" mode="recovery" />} />
           <Route path="/temp-metrics" element={<TempMetrics />} />
           <Route path="/not-found" element={<NotFound />} />
-          <Route path="/:code" element={<RedirectRoute />} />
           <Route path="*" element={<NotFound />} />
+        </Route>
+        <Route path="/:code" element={<RedirectRoute />}>
+          <Route index element={<NotFound />} />
         </Route>
 
       </Routes>
