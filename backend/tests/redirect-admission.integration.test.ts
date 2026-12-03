@@ -82,6 +82,7 @@ test("cold redirect admission follows cache health", { skip: !uri }, async (t) =
         assert.equal(response.headers.get("cache-control"), "no-store");
         if (index === admitted) {
           assert.equal(response.status, 503);
+          assert.match((await response.json()).message, /busy/i);
           assert.equal(response.headers.get("retry-after"), "5");
         } else {
           assert.equal(response.status, 200, `cold lookup ${index + 1}`);

@@ -38,6 +38,7 @@ test("middleware fails open when the cache store is unavailable", async () => {
   } as any);
 
   const makeRes = () => ({
+    locals: {},
     statusCode: 200,
     headers: {} as Record<string, string>,
     body: undefined as unknown,
@@ -75,6 +76,7 @@ test("middleware returns 429 with Retry-After when the budget is exhausted", asy
   setCacheStoreForTests(new MemoryCacheStore());
 
   const makeRes = () => ({
+    locals: {},
     statusCode: 200,
     headers: {} as Record<string, string>,
     body: undefined as unknown,

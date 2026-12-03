@@ -84,7 +84,7 @@ Backend values mirror `backend/.env.example`; frontend values mirror `frontend/.
 | `SYSADMIN_RATE_LIMIT_PER_15_MIN` | `30` | Shared Sysadmin units per 15-minute window |
 | `SYSADMIN_RATE_LIMIT_PER_HOUR` | `60` | Shared Sysadmin units per UTC hour |
 | `SYSADMIN_EMERGENCY_RATE_LIMIT_PER_MIN` | `15` | Per-instance Sysadmin allowance during a Redis outage |
-| `REDIRECT_EMERGENCY_RATE_LIMIT_PER_MIN` | `30` | Per-instance verified resolver admission target during a Redis outage |
+| `REDIRECT_EMERGENCY_RATE_LIMIT_PER_MIN` | `30` | Per-instance degraded cold-lookup ceiling, also capped at 12/min |
 | `API_REDIS_COMMAND_LIMIT_PER_MONTH` | `149272` | External API and MCP share one UTC-month Redis reservation budget |
 | `SYSADMIN_REDIS_COMMAND_LIMIT_PER_MONTH` | `5000` | Sysadmin UTC-month Redis reservation budget |
 | `UPSTASH_REDIS_COMMAND_RESERVE` | `50000` | Unallocated provider commands before optional Redis work is deferred |
@@ -216,7 +216,7 @@ destination navigation. The `handoff` mark's `startTime` measures navigation
 start through Lynky's call to `location.replace()`. Other marks cover attempt
 startup, local checks, script readiness, widget rendering, interactive challenges,
 the token callback, the resolver POST, and cleanup. Resolver responses expose
-`Server-Timing` durations for Redis admission, Siteverify, cache lookup, and
+`Server-Timing` durations for Siteverify, cache lookup, and
 MongoDB lookup when needed. Use `X-Request-Id` to correlate a response with
 backend logs. These spans cover selected operations, so remaining POST time
 also includes network transit and uninstrumented work.
@@ -286,10 +286,20 @@ denial returns HTTP 429 before issuing a Redis command, with a `Retry-After`
 header. Public traffic and the scheduled worker share the provider allowance,
 so total account spend still depends on how much traffic they receive.
 
-On Redis failure, the backend pauses new creates and limits verified redirects
-with per-instance emergency budgets. These budgets are local to each instance.
-When the MongoDB lookup budget is full, cold requests receive `503` and
-`Retry-After`. Cached public stats may return their last available snapshot.
+Verified Runtime Cache hits can resolve while the Redis circuit is open.
+Public traffic increments run in the background and can batch concurrent requests.
+Counter failures are logged and do not open the shared circuit. REST, MCP and
+Sysadmin still enforce their scoped quotas.
+
+Each instance admits up to 12 simultaneous new cold lookups and 25 per second.
+Concurrent requests for the same code share the lookup. Degraded admission
+allows two simultaneous cold lookups and at most 12 per minute. Verified web
+creates have a separate four-operation limit per instance, including connection
+setup. Saturation returns a busy `503` with `Retry-After` (five seconds for a
+cold read, one for a create). Check the error code alongside readiness when
+diagnosing a `503`. A create that has reached MongoDB can still commit after
+the client times out. Cached public stats may return their last available snapshot.
+
 A full Vercel deployment pause requires an independently hosted origin for
 continued service on a custom domain. An application-level fallback can help
 only while the deployment receives traffic. Configure provider usage alerts

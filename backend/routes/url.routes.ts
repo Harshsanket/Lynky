@@ -1,6 +1,5 @@
 import { Router } from "express";
 import { createShortUrlController } from "../controller/url.controller.js";
-import { databaseConnectionMiddleware } from "../middleware/database.middleware.js";
 import { requireFrontendWebRequest, verifyWebCreate } from "../middleware/web-create.middleware.js";
 
 const router = Router();
@@ -10,7 +9,6 @@ router.post(
   "/urls",
   requireFrontendWebRequest,
   verifyWebCreate,
-  databaseConnectionMiddleware,
   createShortUrlController
 );
 

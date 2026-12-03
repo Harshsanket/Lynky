@@ -1,9 +1,8 @@
-import { timeRedirectStage } from "../src/utils/redirect-timing.js";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import type { NextFunction, Request, Response } from "express";
 import { env } from "../src/config/env.js";
 import { logError, logWarn } from "../service/logger.js";
-import { recordHourlyTraffic, recordRedirectTrafficAndReadCache } from "../service/rate-limit.service.js";
+import { recordHourlyTraffic } from "../service/rate-limit.service.js";
 import { CacheRateLimitStore } from "../service/rate-limit-store.service.js";
 import { recordTempRateLimitHit } from "../service/temp-metrics.service.js";
 import { canUseRedis, refreshRedisHeadroom, reportRedisUnavailable } from "../service/redis-quota.service.js";
@@ -37,19 +36,17 @@ const redisCommandCost = (scope: TrafficScope, path: string, method: string): nu
 };
 
 let emergencyWindow = 0;
-let emergencyRequests = 0;
+let pendingPublicTraffic = 0;
+let recordingPublicTraffic = false;
 let emergencyAdminRequests = 0;
 
-const allowEmergency = (route: "redirect" | "admin", units = 1): boolean => {
+const allowEmergency = (units: number): boolean => {
   const window = Math.floor(Date.now() / 60_000);
   if (window !== emergencyWindow) {
     emergencyWindow = window;
-    emergencyRequests = 0;
     emergencyAdminRequests = 0;
   }
-  return route === "redirect"
-    ? ++emergencyRequests <= env.REDIRECT_EMERGENCY_RATE_LIMIT_PER_MIN
-    : (emergencyAdminRequests += units) <= env.SYSADMIN_EMERGENCY_RATE_LIMIT_PER_MIN;
+  return (emergencyAdminRequests += units) <= env.SYSADMIN_EMERGENCY_RATE_LIMIT_PER_MIN;
 };
 
 const unavailable = (res: Response): void => {
@@ -127,18 +124,31 @@ export const rateLimitMiddleware = async (
   if (redirectCode) setRedirectResponseHeaders(res);
   if ((scope || redirectCode) && env.METRICS_MODE === "stream") refreshRedisHeadroom();
 
+  if (!scope) {
+    res.locals.redisDegraded = !canUseRedis();
+    if (!res.locals.redisDegraded) {
+      pendingPublicTraffic++;
+      if (!recordingPublicTraffic) {
+        recordingPublicTraffic = true;
+        runInBackground(async () => {
+          try {
+            while (pendingPublicTraffic > 0 && canUseRedis()) {
+              const count = pendingPublicTraffic;
+              pendingPublicTraffic = 0;
+              await recordHourlyTraffic(undefined, count);
+            }
+          } finally {
+            recordingPublicTraffic = false;
+          }
+        }, { event: "public_traffic_counter_failed", maxAttempts: 1 });
+      }
+    }
+    return next();
+  }
+
   try {
     if (env.isProduction && !canUseRedis()) throw new Error("Redis circuit open");
-    if (redirectCode && env.REDIRECT_CACHE_MODE === "legacy") {
-      res.locals.redirectCacheRaw = await timeRedirectStage(res, "redis_admission_cache",
-        () => recordRedirectTrafficAndReadCache(redirectCode));
-      return next();
-    }
-    const result = redirectCode
-      ? await timeRedirectStage(res, "redis_admission", () => recordHourlyTraffic(scope, units))
-      : await recordHourlyTraffic(scope, units);
-    if (!scope) return next();
-
+    const result = await recordHourlyTraffic(scope, units);
     const hourLimit = env.TRAFFIC_LIMITS[scope].perHour;
     if (hourLimit) {
       res.setHeader("X-RateLimit-Limit", String(hourLimit));
@@ -164,17 +174,14 @@ export const rateLimitMiddleware = async (
       return;
     }
     next();
-  } catch {
+  } catch (error) {
+    logError("scoped_rate_limit_failed", error, { scope });
     if (!env.isProduction) return next();
     if (canUseRedis()) reportRedisUnavailable();
     res.locals.redisDegraded = true;
     res.locals.metricsSuppressed = true;
 
-    // Redirects use a tighter database admission budget during Redis outages.
-    const publicRead = (req.method === "GET" || req.method === "HEAD") &&
-      /^\/api\/v1\/(?:status|stats)\/?$/.test(path);
-    if (publicRead || (redirectCode && allowEmergency("redirect")) ||
-        (scope === "sysadmin" && allowEmergency("admin", units))) return next();
+    if (scope === "sysadmin" && allowEmergency(units)) return next();
     unavailable(res);
   }
 };

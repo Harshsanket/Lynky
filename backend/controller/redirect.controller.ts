@@ -7,9 +7,6 @@ import { assertNotOwnLink } from "../service/own-link.service.js";
 import { PublicError } from "../service/public-error.service.js";
 import { validateUrl } from "../service/url-validator.service.js";
 import {
-  readCachedLink,
-  invalidateLinkCache,
-  parseCachedLink,
   recordVisitWindow,
   setCachedLink,
   type CachedLink,
@@ -88,15 +85,6 @@ const cacheColdSuccess = (tier: RedirectCacheResult["tier"], code: string, link:
   }
 };
 
-const readLegacyRedirectCache = async (res: Response, code: string): Promise<RedirectCacheResult> => {
-  const preflight = res.locals.redirectCacheRaw as string | null | undefined;
-  const { link, unavailable } = preflight === undefined
-    ? await readCachedLink(code)
-    : { link: parseCachedLink(preflight), unavailable: false };
-  if (preflight && !link) await invalidateLinkCache(code);
-  return { tier: "redis", cacheFallback: unavailable, link, missing: link ? null : getCachedMiss(code) };
-};
-
 export const redirectToOriginalUrl = async (
   req: Request<{ code: string }>,
   res: Response
@@ -111,9 +99,7 @@ export const redirectToOriginalUrl = async (
     const cacheStart = performance.now();
     const degraded = res.locals.redisDegraded === true;
     const { tier, cacheFallback, link: cached, missing } =
-      await timeRedirectStage(res, "redirect_cache", () => env.REDIRECT_CACHE_MODE === "legacy" && !degraded
-        ? readLegacyRedirectCache(res, code)
-        : getRedirectCacheEntry(code));
+      await timeRedirectStage(res, "redirect_cache", () => getRedirectCacheEntry(code));
     cacheLookupMs = performance.now() - cacheStart;
 
     if (cached) {
@@ -173,12 +159,10 @@ export const redirectToOriginalUrl = async (
       mongoLookupMs = performance.now() - mongoStart;
     } catch (error) {
       res.locals.metricsSuppressed = true;
-      setMetricErrorCode(
-        res,
-        "database_unavailable",
-        "Database is unavailable, please try again later"
-      );
-      if (!(error instanceof RedirectLookupUnavailable)) logError("request_error", error, {
+      const busy = error instanceof RedirectLookupUnavailable;
+      const message = busy ? "Redirect service is busy. Please try again." : "Database is unavailable, please try again later";
+      setMetricErrorCode(res, busy ? "redirect_busy" : "database_unavailable", message);
+      if (!busy) logError("request_error", error, {
         errorCode: "database_unavailable",
         operation: "redirectToOriginalUrl",
       });
@@ -186,7 +170,7 @@ export const redirectToOriginalUrl = async (
       res.setHeader("Retry-After", "5");
       res.status(503).json({
         success: false,
-        message: "Database is unavailable, please try again later",
+        message,
       });
       recordTempRedirectMetric({
         status: 503,

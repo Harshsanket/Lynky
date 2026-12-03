@@ -37,7 +37,8 @@ const { default: app } = await import("../src/app.js");
 const httpRequest = fetch;
 
 test("production releases a hot destination only after verifying the redirect token", async (t) => {
-  setCacheStoreForTests(new MemoryCacheStore());
+  const store = new MemoryCacheStore();
+  setCacheStoreForTests(store);
   await setCachedLink(shortCode, {
     originalUrl: encryptUrl(destination),
     expiresAt: new Date(Date.now() + 60_000),
@@ -98,11 +99,23 @@ test("production releases a hot destination only after verifying the redirect to
     assert.equal(body.data, undefined);
   }
 
-  const accepted = await resolveLink("accepted");
+  let releaseCounter!: (value: number) => void;
+  const stalledCounter = new Promise<number>((resolve) => { releaseCounter = resolve; });
+  const counter = t.mock.method(store, "incrBy", () => stalledCounter);
+  const accepted = await Promise.race([
+    resolveLink("accepted"),
+    new Promise<never>((_, reject) => {
+      const timer = setTimeout(() => reject(new Error("Redirect waited for traffic counter")), 2_000);
+      timer.unref();
+      stalledCounter.then(() => clearTimeout(timer));
+    }),
+  ]).finally(() => releaseCounter(1));
+  assert.ok(counter.mock.callCount() > 0);
+  counter.mock.restore();
   assert.equal(accepted.status, 200);
   assert.equal(accepted.headers.get("cache-control"), "no-store");
   const timings = accepted.headers.get("server-timing") ?? "";
-  assert.match(timings, /redis_admission_cache;dur=[\d.]+/);
+  assert.doesNotMatch(timings, /redis_admission_cache;dur=[\d.]+/);
   assert.match(timings, /siteverify;dur=[\d.]+/);
   assert.match(timings, /redirect_cache;dur=[\d.]+/);
   assert.ok(accepted.headers.get("x-request-id"));

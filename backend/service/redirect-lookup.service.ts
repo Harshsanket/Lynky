@@ -1,3 +1,4 @@
+import { env } from "../src/config/env.js";
 import { findLinkForRedirect, type RedirectLink } from "./link-lookup.service.js";
 
 const MAX_LOOKUPS = 12;
@@ -37,7 +38,7 @@ export const resolveColdLink = async (code: string, degraded: boolean): Promise<
         emergencyWindow = window;
         emergencyLookups = 0;
       }
-      if (emergencyLookups >= DEGRADED_LOOKUPS_PER_MINUTE) {
+      if (emergencyLookups >= Math.min(DEGRADED_LOOKUPS_PER_MINUTE, env.REDIRECT_EMERGENCY_RATE_LIMIT_PER_MIN)) {
         throw new RedirectLookupUnavailable("Emergency redirect lookup budget exhausted");
       }
       emergencyLookups++;

@@ -940,16 +940,20 @@ const Blog = () => {
         </p>
         <p>
           With the confirmed command meter enabled, a reading of 450,000
-          pauses metric ingestion and Redis link-cache fallback. A verified
-          Runtime Cache hit then uses one Redis command for the hourly
-          counter. The remaining 50,000 commands are shared, and the hourly
-          worker defers. At the 500,000 provider limit, Redis rejects commands.
-          In Redis emergency mode,
-          the planned settings allow 30 redirect attempts per minute per
-          instance. Cold lookups further narrow to 12 per minute and two
-          concurrent reads per instance. Excess requests get <code>503</code>{" "}
-          with <code>Retry-After</code>. Normal cold lookups have a separate
-          25-per-second ceiling per instance.{" "}
+          pauses metric ingestion and Redis link-cache fallback. Verified Runtime
+          Cache hits can still resolve while Redis is unavailable. The public
+          hourly counter runs in the background and batches overlapping requests.
+          If its increment fails, Lynky logs the error and keeps serving traffic.
+          REST, MCP and Sysadmin still enforce their quotas.
+        </p>
+        <p>
+          Each instance admits up to 25 new cold lookups per second and 12 at
+          a time. Requests for the same code share a lookup. During degraded
+          operation the ceiling falls to two concurrent reads and at most 12
+          per minute. Verified web creates have four separate slots per instance.
+          When those slots fill, Lynky returns a busy <code>503</code> with
+          <code> Retry-After</code>. A client timeout can still leave a committed
+          link if MongoDB already received the write.{" "}
           <a className="underline underline-offset-4" href="https://upstash.com/docs/redis/troubleshooting/max_requests_limit">Upstash command limit</a>
         </p>
         <p>
@@ -965,8 +969,18 @@ const Blog = () => {
           <a className="underline underline-offset-4" href="https://vercel.com/docs/runtime-cache#pricing">Runtime Cache overages</a>
         </p>
 
+        <p>
+          In the local load audit before this change, 245 of 420 cold redirects
+          returned 503 at 600 mixed requests per second. Every warm redirect and
+          create in that phase succeeded. After the Redis circuit opened, 485
+          of the next 500 requests failed. Of those, 465 carried a 15-second
+          retry delay. The final 7,638 warm redirects succeeded while traffic
+          continued. The run traced the spread of the failure but did not
+          isolate the cause of the first timeout.
+        </p>
+
         <MetricTable
-          caption="Docker failure tests and recovery"
+          caption="Docker failure tests and recovery before the public admission change"
           columns={["Scenario", "Observed behavior", "Recovery"]}
           rows={[
             ["Redis command quota", "At 450k, scheduled rollups deferred and verified redirects still worked. At simulated 500k, web creates and REST returned 503. A warm redirect and the emergency Sysadmin read stayed available.", "Previously queued batches can drain after the meter clears and Redis accepts commands."],

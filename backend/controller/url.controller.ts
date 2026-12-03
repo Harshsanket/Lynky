@@ -1,3 +1,4 @@
+import { connectDatabase } from "../database/index.database.js";
 import type { Request, Response } from "express";
 import {
   createShortUrlFromPrepared,
@@ -17,6 +18,9 @@ import {
 import { PublicError, getPublicErrorMessage } from "../service/public-error.service.js";
 import { recordTempCreateMetric } from "../service/temp-metrics.service.js";
 
+const MAX_PUBLIC_CREATES = 4;
+let activeCreates = 0;
+
 /** Create a short link for a verified web request. */
 export const createShortUrlController = async (
   req: Request,
@@ -25,6 +29,13 @@ export const createShortUrlController = async (
   const startedAt = performance.now();
   const timings = createStageTimings();
 
+  if (activeCreates >= MAX_PUBLIC_CREATES) {
+    const message = "Create service is busy. Please try again.";
+    setMetricErrorCode(res, "create_busy", message);
+    return res.set("Retry-After", "1").status(503).json({ success: false, message });
+  }
+
+  activeCreates++;
   try {
     const { url } = req.body ?? {};
 
@@ -43,6 +54,15 @@ export const createShortUrlController = async (
     }
 
     const prepared = prepareUrl(url, timings);
+    try {
+      await connectDatabase();
+    } catch (error) {
+      const message = "Database is unavailable, please try again later";
+      setMetricErrorCode(res, "database_unavailable", message);
+      logError("request_error", error, { errorCode: "database_unavailable" });
+      return res.status(503).json({ success: false, message });
+    }
+    if (res.destroyed) return;
     const result = await createShortUrlFromPrepared(prepared, timings);
 
     if (timings) {
@@ -120,5 +140,7 @@ export const createShortUrlController = async (
       success: false,
       message,
     });
+  } finally {
+    activeCreates--;
   }
 };
