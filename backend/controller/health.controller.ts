@@ -39,7 +39,7 @@ type ReadyRuntime = {
 };
 
 type ReadyDeps = {
-  pingDatabase?: () => Promise<unknown>;
+  probeWrite?: () => Promise<unknown>;
   connectDatabase?: () => Promise<unknown>;
   getRuntime?: () => ReadyRuntime;
   getCacheStatus?: typeof getCacheStatus;
@@ -75,10 +75,14 @@ export const createReadyController = (
   const getRuntime = deps.getRuntime ?? getEngineRuntime;
   const getCache = deps.getCacheStatus ?? getCacheStatus;
 
-  const ping = deps.pingDatabase ?? (async () => {
+  const write = deps.probeWrite ?? (async () => {
     const db = mongoose.connection.db;
     if (!db) throw new Error("Database unavailable");
-    await db.command({ ping: 1 }, { timeoutMS: DB_PROBE_TIMEOUT_MS });
+    await db.collection<{ _id: string; checkedAt: Date }>("readiness").updateOne(
+      { _id: "write" },
+      { $currentDate: { checkedAt: true } },
+      { upsert: true, timeoutMS: DB_PROBE_TIMEOUT_MS }
+    );
   });
   let pending: Promise<boolean> | undefined;
   let cached = false;
@@ -91,7 +95,7 @@ export const createReadyController = (
     }
     const probe = async () => {
       if (mongoose.connection.readyState !== 1) await connect();
-      await ping();
+      await write();
     };
     pending = withTimeout(probe(), DB_PROBE_TIMEOUT_MS)
       .then(() => true, () => false)

@@ -374,9 +374,9 @@ export const findAndRolloverApiKey = async (
 };
 
 export const incrementApiKeyUsage = async (
-  keyId: mongoose.Types.ObjectId
+  keyId: mongoose.Types.ObjectId,
+  currentMonth = getUsageMonth()
 ): Promise<boolean> => {
-  const currentMonth = getUsageMonth();
 
   // One atomic update handles both the normal increment and a month rollover,
   // so a request that crosses the month boundary cannot carry last month's
@@ -466,27 +466,27 @@ export const incrementApiKeyUsage = async (
  *
  * Called when a request reserved quota but the link could not be created, so
  * validation and database failures do not consume a key's monthly allowance.
- * The decrement is clamped at zero and only touches the current month's
+ * The decrement is clamped at zero and only touches the reserved month's
  * history entry.
  */
 export const decrementApiKeyUsage = async (
-  keyId: mongoose.Types.ObjectId
+  keyId: mongoose.Types.ObjectId,
+  reservedMonth = getUsageMonth()
 ): Promise<boolean> => {
-  const currentMonth = getUsageMonth();
 
   const result = await ApiKey.updateOne(
     {
       _id: keyId,
-      usageMonth: currentMonth,
-      monthlyUsageCount: { $gt: 0 },
+      usageHistory: { $elemMatch: { month: reservedMonth, count: { $gt: 0 } } },
     },
     [
       {
         $set: {
           monthlyUsageCount: {
-            $subtract: [
-              { $ifNull: ["$monthlyUsageCount", 0] },
-              1,
+            $cond: [
+              { $eq: ["$usageMonth", reservedMonth] },
+              { $max: [0, { $subtract: ["$monthlyUsageCount", 1] }] },
+              "$monthlyUsageCount",
             ],
           },
           usageHistory: {
@@ -495,7 +495,7 @@ export const decrementApiKeyUsage = async (
               as: "entry",
               in: {
                 $cond: [
-                  { $eq: ["$$entry.month", currentMonth] },
+                  { $eq: ["$$entry.month", reservedMonth] },
                   {
                     $mergeObjects: [
                       "$$entry",

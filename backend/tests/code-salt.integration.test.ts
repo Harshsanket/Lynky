@@ -28,6 +28,8 @@ const { Stats } = await import("../models/stats.models.js");
 const {
   hashCode,
   isValidCodeSalt,
+  generateCodeSalt,
+  deriveCodeFromSalt,
 } = await import("../service/code-hash.service.js");
 const { encryptUrl } = await import("../service/encryption.service.js");
 const { hashUrl } = await import("../service/url-hasher.service.js");
@@ -247,4 +249,43 @@ run("an increment arriving during a flush is rescheduled without overcounting", 
     (after?.totalLinks ?? 0) - (before?.totalLinks ?? 0),
     2
   );
+});
+
+run("adopts a previously issued length after generation settings change", async () => {
+  const value = prepared("older-length");
+  const codeSalt = generateCodeSalt();
+  const original = deriveCodeFromSalt(value.urlHash, codeSalt, 8);
+  await Link.create({ ...value, codeSalt, codeHash: hashCode(original),
+    originalUrl: encryptUrl(value.cleanedUrl), expiresAt: new Date(Date.now() + 60_000) });
+  assert.equal((await createShortUrlFromPrepared(value)).code, original);
+  assert.ok(await findLinkForRedirect(original));
+});
+
+run("concurrent legacy adoption returns one durable code", async () => {
+  const value = prepared("race");
+  await Link.create({ urlHash: value.urlHash, codeHash: hashCode("oldcode"),
+    originalUrl: encryptUrl(value.cleanedUrl), expiresAt: new Date(Date.now() + 60_000) });
+  const results = await Promise.all(Array.from({ length: 8 }, () => createShortUrlFromPrepared(value)));
+  assert.equal(new Set(results.map(result => result.code)).size, 1);
+  assert.ok(await findLinkForRedirect(results[0]!.code));
+});
+
+run("an unrecognized salted row retains its published mapping", async () => {
+  const value = prepared("unmatched");
+  const original = "Historical";
+  await Link.create({ urlHash: value.urlHash, codeSalt: generateCodeSalt(), codeHash: hashCode(original),
+    originalUrl: encryptUrl(value.cleanedUrl), expiresAt: new Date(Date.now() + 60_000) });
+  await assert.rejects(createShortUrlFromPrepared(value), /Cannot recover issued short code/);
+  assert.ok(await findLinkForRedirect(original));
+});
+
+run("a legacy plaintext code survives repeated adoption", async () => {
+  const value = prepared("plaintext");
+  const original = "Legacy";
+  await Link.create({ urlHash: value.urlHash, code: original, codeHash: hashCode(original),
+    originalUrl: encryptUrl(value.cleanedUrl), expiresAt: new Date(Date.now() + 60_000) });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.equal((await createShortUrlFromPrepared(value)).code, original);
+  }
+  assert.ok(await findLinkForRedirect(original));
 });

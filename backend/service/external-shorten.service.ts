@@ -1,3 +1,4 @@
+import { getUsageMonth } from "../models/api-key.models.js";
 import type mongoose from "mongoose";
 import {
   ApiKeyError,
@@ -29,7 +30,8 @@ export const shortenUrlForApiKey = async (
 ) => {
   const prepared = prepareUrl(rawUrl, timings);
 
-  const incremented = await incrementApiKeyUsage(apiKeyId);
+  const reservedMonth = getUsageMonth();
+  const incremented = await incrementApiKeyUsage(apiKeyId, reservedMonth);
 
   if (!incremented) {
     throw new ApiKeyError(
@@ -49,7 +51,7 @@ export const shortenUrlForApiKey = async (
   } catch (error) {
     // The slot was reserved but no link was created; refund it cleanly.
     try {
-      await decrementApiKeyUsage(apiKeyId);
+      await decrementApiKeyUsage(apiKeyId, reservedMonth);
     } catch (rollbackError) {
       logError("API KEY USAGE ROLLBACK ERROR", rollbackError, {
         operation,

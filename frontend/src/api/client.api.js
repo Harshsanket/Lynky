@@ -5,7 +5,7 @@
  * consistent across the app.
  */
 
-const API_URL = import.meta.env.VITE_API_URL;
+const API_URL = import.meta.env?.VITE_API_URL;
 const REQUEST_TIMEOUT_MS = 15_000;
 
 /** Error raised for non-2xx responses, carrying status and response body. */
@@ -63,9 +63,11 @@ const request = async (baseUrl, endpoint, options = {}) => {
     let data;
 
     try {
-      data = await response.json();
-    } catch {
-      // Response had no JSON body.
+      const body = await response.text();
+      if (body) data = JSON.parse(body);
+    } catch (error) {
+      if (controller.signal.aborted) throw controller.signal.reason;
+      if (response.ok) throw error;
     }
 
     if (!response.ok) {

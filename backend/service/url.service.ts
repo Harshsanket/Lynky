@@ -1,3 +1,4 @@
+import type { Types } from "mongoose";
 import { env } from "../src/config/env.js";
 import { Link } from "../models/link.models.js";
 import {
@@ -90,7 +91,7 @@ const getCollidingIndex = (error: any): string | null => {
  * the creation-response Redis mapping fallback until they expire.
  */
 type ExistingLink = {
-  _id: unknown;
+  _id: Types.ObjectId;
   code?: string | null;
   codeHash?: string;
   codeSalt?: string | null;
@@ -108,7 +109,7 @@ const adoptExistingLink = async (
   cleanedUrl: string,
   urlHash: string,
   timings: StageTimings | null
-) => {
+): Promise<{ code: string; originalUrl: string; shortUrl: string; expiresAt: Date; created: boolean } | null> => {
   const expiresAt = getExpirationDate();
   const salt = isValidCodeSalt(existing.codeSalt)
     ? existing.codeSalt
@@ -117,7 +118,16 @@ const adoptExistingLink = async (
   let knownCode: string | null = null;
 
   if (salt) {
-    knownCode = deriveCodeFromSalt(urlHash, salt);
+    // The stored hash identifies the published code across generator settings.
+    const prefix = deriveCodeFromSalt(urlHash, salt, 8);
+    for (let length = 1; length <= prefix.length; length++) {
+      const candidate = prefix.slice(0, length);
+      if (hashCode(candidate) === existing.codeHash) {
+        knownCode = candidate;
+        break;
+      }
+    }
+    if (!knownCode) throw new Error("Cannot recover issued short code");
   } else if (
     typeof existing.code === "string" &&
     isValidCode(existing.code)
@@ -127,6 +137,9 @@ const adoptExistingLink = async (
 
   if (knownCode) {
     const codeHash = hashCode(knownCode);
+    if (existing.codeHash && existing.codeHash !== codeHash) {
+      throw new Error("Legacy code conflicts with stored short-code hash");
+    }
     const update: Record<string, unknown> = {
       $set: {
         expiresAt,
@@ -134,9 +147,8 @@ const adoptExistingLink = async (
       },
     };
 
-    if (existing.code) {
-      update.$unset = { code: "" };
-    }
+    // Unsalted plaintext rows need this field for subsequent adoption.
+    if (salt && existing.code) update.$unset = { code: "" };
 
     const link = await measureStage(
       timings,
@@ -213,12 +225,18 @@ const adoptExistingLink = async (
         timings,
         "insertMs",
         () =>
-          Link.findByIdAndUpdate(existing._id, update, {
-            returnDocument: "after",
-          }).lean()
+          Link.findOneAndUpdate({
+            _id: existing._id,
+            codeHash: existing.codeHash ?? { $exists: false },
+            codeSalt: existing.codeSalt ?? null,
+          }, update, { returnDocument: "after" }).lean()
       );
 
       if (!link) {
+        const winner = await findLinkByUrlHash(urlHash);
+        if (winner && winner.expiresAt > new Date() && isValidCodeSalt(winner.codeSalt)) {
+          return adoptExistingLink(winner, cleanedUrl, urlHash, timings);
+        }
         return null;
       }
 

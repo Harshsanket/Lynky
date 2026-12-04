@@ -358,3 +358,14 @@ run("deletes a disabled key and returns null for an unknown id", async () => {
     null
   );
 });
+
+run("refund after rollover corrects only the reserved month", async () => {
+  const key = await makeKey({ usageMonth: "2026-11" });
+  await incrementApiKeyUsage(key._id, "2026-11");
+  await incrementApiKeyUsage(key._id, "2026-12");
+  assert.equal(await decrementApiKeyUsage(key._id, "2026-11"), true);
+  const updated = await ApiKey.findById(key._id).lean();
+  assert.equal(updated?.monthlyUsageCount, 1);
+  assert.deepEqual(updated?.usageHistory.map(({ month, count }) => [month, count]),
+    [["2026-11", 0], ["2026-12", 1]]);
+});

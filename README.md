@@ -152,7 +152,7 @@ The cleaned URL is what gets deduplicated and stored. The original input is not 
 - Provider matching uses a host-hint prefilter, host-suffix walks, and the original provider regex as the final authority.
 - Tracker rules compile into exact sets, prefix arrays, key regexes, and value-conditioned pair patterns; excluded-host sets skip generic groups on listed hosts.
 - Dedupe uses keyed HMAC-SHA-256 (`urlHash`); redirect lookup uses keyed HMAC-SHA-256 (`codeHash`).
-- Short codes are re-derived from `urlHash + codeSalt`; `codeSalt` makes repeat shorten requests stable across cache loss.
+- When a destination is shortened again, Lynky uses `urlHash` and `codeSalt` to recover the issued code and checks it against the stored `codeHash`. This preserves published links after cache loss or a change to the configured code length.
 - Generated codes use a deterministic length in `[MIN_CODE_LENGTH, MAX_CODE_LENGTH]` (4–6 by default), derived from the same HMAC digest as the code body.
 - Destinations are stored as AES-256-GCM ciphertext; the authentication tag detects corruption.
 
@@ -170,13 +170,17 @@ Create-time screening uses HaGeZi wildcard lists (light, NSFW, gambling, URL-sho
 
 Repeated destinations reuse their `urlHash`. Code collisions retry within `MAX_CODE_ATTEMPTS`, and exhausted attempts return `503`. Verified redirects on Vercel use Runtime Cache by default. The `lynky-redirect-v2` namespace preserves the full versioned code digest in the key. Lynky checks the digest in every cached destination and missing-link marker before serving it. A mismatch is a cache miss. A cache error can fall back to Redis while it has command headroom, and cold reads use bounded MongoDB lookups. REST and MCP share a limiter. Sysadmin has its own request limits. HTTP rollups count eligible 4xx responses, 429s, and 5xx responses separately. Confirmed missing short links skip the metrics queue. Link creation and successful redirects retain their own counters. MongoDB keeps a bounded error log for eligible 5xx responses.
 
+Older records can lack a recovery salt. If the record contains the original code, Lynky reuses it. If only the hash remains, shortening the destination again assigns a replacement code. Concurrent requests receive the same replacement.
+
+REST and MCP shortening reserve one slot from the API key’s monthly allowance. If creation fails, Lynky refunds the original UTC month, including when the request finishes after month-end.
+
 ### URL validation
 
 Only public HTTP(S) destinations are accepted. Credentials, localhost/private/special-use networks, internal hostnames, obfuscated IP literals, control/bidi characters, backslash/raw-`@` smuggling, and IDN/`xn--` hosts are rejected on create and redirect. The frontend mirrors cheap checks for feedback, but the backend always re-derives the verdict.
 
 ### Config engine
 
-Human-editable rules and blocklists live under `backend/config/`. `npm run config:validate` checks structure, semantics, cross-file references, and blocklist counts. `npm run config:compile` writes deterministic artifacts under `dist/config/compiled/` with source hashes and a manifest. Production loads only compiled artifacts and refuses to start when they are missing or invalid. Trackers, providers, allowlist, and policy fail closed; blocklist availability follows `BLOCKLIST_FAILURE_MODE`. `/ready` reports config, blocklist, database, and cache state. Each instance shares one in-flight MongoDB ping across concurrent polls and reuses the result for one second. A failed database probe or a three-second timeout returns HTTP 503 with `db.status: "unavailable"`. During a Redis-only outage it returns HTTP 200 with `status: "degraded"` and `cache.available: false` so fallback traffic can still reach the instance. Logs are structured JSON with request IDs and redacted context; raw URLs, queries, headers, API keys, ciphertext, and secrets are never logged.
+Human-editable rules and blocklists live under `backend/config/`. `npm run config:validate` checks structure, semantics, cross-file references, and blocklist counts. `npm run config:compile` writes deterministic artifacts under `dist/config/compiled/` with source hashes and a manifest. Production loads only compiled artifacts and refuses to start when they are missing or invalid. Trackers, providers, allowlist, and policy fail closed; blocklist availability follows `BLOCKLIST_FAILURE_MODE`. `/ready` reports config, blocklist, database, and cache state. Each instance shares one in-flight MongoDB write to a single document in the `readiness` collection across concurrent polls and reuses the result for one second. A failed database probe or a three-second timeout returns HTTP 503 with `db.status: "unavailable"`. During a Redis-only outage it returns HTTP 200 with `status: "degraded"` and `cache.available: false` so fallback traffic can still reach the instance. Logs are structured JSON with request IDs and redacted context; raw URLs, queries, headers, API keys, ciphertext, and secrets are never logged.
 
 Dataset families are standardized under `backend/config/trackers/`, `backend/config/policies/`, and `backend/config/blocklists/`, each with its own `sources.json` manifest. `npm run trackers:fetch` refreshes the AdGuard TrackParamFilter and Actually Legitimate URL Shortener text sources; `npm run config:compile` parses and normalizes them at build time. No runtime fetch or second cleaning engine is involved. Precedence is deterministic: Lynky policy allowlist, upstream exceptions, host-scoped provider rules, generic tracker groups, then value-conditioned pair rules. Duplicate exact and prefix rules are collapsed; removal/exception conflicts are reported as preserve. The build writes `dist/config/compiled/report.json` with raw/unique counts, per-source rejections, conflicts, and provenance, while runtime artifacts stay provenance-free. Machine artifacts are minified, provider runtime objects are built lazily on first candidate access, and the compiled artifact hash is still verified at boot.
 
@@ -378,9 +382,11 @@ The local Docker run created 100,000 unique short codes in 70.6 seconds with no 
 
 Before releasing, verify the frontend proxy, the web and recovery Turnstile flows, passkey enrollment, the signed hourly QStash delivery, and live provider meters in a preview. Keep the encryption key stable during the upgrade and test the deployment against a MongoDB replica set.
 
-The fault tests exposed two release risks. MongoDB can reject writes while `/ready` stays green or web creation returns `500`. The resident rollup worker can fail after MongoDB reconnects, and a single batch can run past its loop budget. Confirm durable writes and a successful rollup after recovery before routing traffic back.
+The fault tests exposed two release risks. MongoDB write failures can make web creation return `500`. The readiness probe now checks an acknowledged write. The resident rollup worker can fail after MongoDB reconnects, and a single batch can run past its loop budget. Confirm durable writes and a successful rollup after recovery before routing traffic back.
 
 ## Troubleshooting
+
+The frontend API client applies its timeout through the response body read. A stalled body raises a timeout even if the server already sent success headers.
 
 - **413 `Link too large`**: the JSON body exceeded the limit derived from `MAX_URL_LENGTH`; shorten the URL or raise the limit.
 - **429 responses** indicate a scoped API or Sysadmin limit or an authentication throttle. The `Retry-After` header gives the wait time.
