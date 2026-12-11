@@ -124,7 +124,7 @@ API keys are managed from the dashboard:
 |---|---|---|
 | `VITE_API_URL` | `http://localhost:5001/api/v1` | Backend API base including `/api/v1` |
 | `VITE_SITE_URL` | `http://localhost:5173` | Public site origin for canonical/Open Graph metadata |
-| `VITE_MCP_SETUP_URL` | `/mcp.json` on `VITE_SITE_URL` | Manifest URL included in the copied agent setup command |
+| `VITE_MCP_SETUP_URL` | `/mcp.json` on `VITE_SITE_URL` | MCP setup reference link |
 | `VITE_SHORT_URL` | `http://localhost:5173` | Short-link origin used in documentation examples |
 | `VITE_API_KEY_LENGTH` | `45` | Must match backend `API_KEY_LENGTH` |
 | `VITE_MAX_URL_LENGTH` | `640` | Must match backend `MAX_URL_LENGTH` |
@@ -333,7 +333,13 @@ Readings use each provider's reporting window. Sysadmin saves the latest reading
 
 ### MCP Endpoint for AI Agents
 
-Stateless Streamable HTTP MCP is available at `POST /api/v1/mcp` using the same API key (`Authorization: Bearer <secret>`):
+Open `/mcp` for a setup prompt and manual configuration. Use a client that
+supports Streamable HTTP and bearer authentication. Supply your issued Lynky API
+key in the client's settings or use an environment variable reference where
+supported.
+
+Here is an example for clients that accept an `mcpServers` JSON configuration.
+Use your client's configuration format and keep the key out of shared files.
 
 ```json
 {
@@ -349,8 +355,16 @@ Stateless Streamable HTTP MCP is available at `POST /api/v1/mcp` using the same 
 }
 ```
 
-- Exposed tools: `shorten_url` (`{ "url": "https://..." }`, cleans + shortens against monthly quota) and `get_api_usage` (`{}`, read-only quota check).
-- `GET /api/v1/mcp` and `DELETE /api/v1/mcp` return `405` (stateless request/response only; JSON-RPC batch arrays are rejected with `400`).
+For Codex CLI, set `LYNKY_API_KEY` in the environment that runs Codex and add
+the server with the environment variable name.
+
+```sh
+codex mcp add lynky --url https://lynky-hs.vercel.app/api/v1/mcp --bearer-token-env-var LYNKY_API_KEY
+```
+
+- Connect and list tools to verify setup. `get_api_usage` reads quota without consuming it. `shorten_url` counts against the monthly link quota.
+- Streamable HTTP supports `2025-11-25`, `2025-06-18`, and `2025-03-26`. Send the negotiated `MCP-Protocol-Version` header after initialization. The endpoint also accepts the historical `2024-11-05` version value from existing JSON clients.
+- `GET /api/v1/mcp` and `DELETE /api/v1/mcp` return `405`. The endpoint uses stateless JSON responses and rejects JSON-RPC batch arrays with `400`.
 
 The backend runs on any Node host:
 

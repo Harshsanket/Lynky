@@ -18,32 +18,22 @@
       "maximumConfiguredLength": 512,
       "characterPattern": "^[A-Za-z0-9_-]+$"
     },
-    "keyVerification": {
-      "method": "GET",
-      "path": "/api/v1/api/stats/usage",
-      "authorization": "Bearer <issued-api-key>",
-      "requireStatus": 200,
-      "requireJsonSuccess": true,
-      "requireDataField": "currentUsage",
-      "createsLinks": false
-    },
     "keyAccessPage": "/api#access",
     "instructions": [
       "Resolve every path against the origin of this manifest. Send the key only to this origin. Stop if a credential request redirects.",
-      "Ask whether the user has an issued Lynky API key. If the user has no key or declines, give them the key access page and stop. Leave the client configuration unchanged.",
-      "Read apiKeyLength from the public status response. Require an integer from 16 to 512. If the value is unavailable or invalid, stop. The default value is for reference only.",
-      "Tell the user the required length. Ask the user to enter the key in a secure input that hides it. If you have no secure input or secret store, stop. Keep the key out of the conversation, logs, and command history.",
-      "Trim outer whitespace. Require exactly apiKeyLength characters from the specified alphabet. If the format is wrong, stop before making an authenticated request.",
-      "Send one read-only usage request with the key as a bearer credential. Continue only if the response is HTTP 200 with success true and usage data. For an invalid key, disabled key, rate limit, or network error, report the reason and stop. Do not save the key or add the server.",
-      "Add the Lynky Streamable HTTP server through the client's MCP configuration interface. Keep the key in the client's secret store. If the client cannot configure this transport securely, stop.",
-      "Confirm the connection with initialize and tools/list. Do not shorten a link during setup. Report whether the server connected. If the connection check fails after configuration, remove only the new Lynky entry if the client permits it."
+      "If the user needs an issued Lynky API key, direct them to the key access page.",
+      "Add Lynky as a Streamable HTTP MCP server using the endpoint and bearer header above. Use an existing credential reference if available, or show the user how to supply the key in their client's settings or environment. Keep the key out of chat, logs, and command history.",
+      "If you cannot edit MCP settings, provide copyable instructions for the user's client with a placeholder for the key.",
+      "Connect with the MCP client and confirm that tools/list includes shorten_url and get_api_usage. Use get_api_usage for an optional read-only usage check. Do not create links during setup.",
+      "If setup fails, report the connection error. The public status response can help diagnose API key format errors."
     ]
   },
-  "protocolVersions": ["2025-03-26", "2024-11-05"],
+  "protocolVersions": ["2025-11-25", "2025-06-18", "2025-03-26"],
   "connection": {
     "stateless": true,
     "batch": false,
     "sequence": ["initialize", "notifications/initialized", "tools/list", "tools/call"],
+    "protocolVersionHeader": "Send the negotiated MCP-Protocol-Version on requests after initialize.",
     "notifications": "Omit the JSON-RPC ID. Accepted notifications return HTTP 202 with an empty body."
   },
   "tools": {
@@ -80,7 +70,7 @@
       "id": 1,
       "method": "initialize",
       "params": {
-        "protocolVersion": "2025-03-26",
+        "protocolVersion": "2025-11-25",
         "capabilities": {},
         "clientInfo": { "name": "example-agent", "version": "1.0.0" }
       }

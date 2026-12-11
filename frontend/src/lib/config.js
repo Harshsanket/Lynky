@@ -22,6 +22,8 @@ export const MCP_SETUP_URL = new URL(
   SITE_URL,
 ).href;
 
+export const MCP_ENDPOINT_URL = new URL('/api/v1/mcp', SITE_URL).href;
+
 export const SHORT_URL = stripTrailingSlash(
   env.VITE_SHORT_URL || SITE_URL,
 );

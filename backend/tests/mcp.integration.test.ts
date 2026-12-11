@@ -53,12 +53,14 @@ after(async () => {
   await mongoose.disconnect();
 });
 
-const postMcp = async (body: unknown, secret?: string) =>
+const postMcp = async (body: unknown, secret?: string, protocolVersion?: string) =>
   fetch(baseUrl, {
     method: "POST",
     headers: {
+      Accept: "application/json, text/event-stream",
       "Content-Type": "application/json",
       ...(secret ? { Authorization: `Bearer ${secret}` } : {}),
+      ...(protocolVersion ? { "MCP-Protocol-Version": protocolVersion } : {}),
     },
     body: JSON.stringify(body),
   });
@@ -78,20 +80,34 @@ run("rejects GET/DELETE with 405 and missing/bad Bearer auth with 401", async ()
 run("executes initialize, tools/list, shorten_url, get_api_usage, and quota limit", async () => {
   const provisioned = await provisionApiKey({ label: "mcp-integration-test" });
   createdKeyIds.push(new mongoose.Types.ObjectId(provisioned.key.id));
+  const version = "2025-11-25";
 
   const initRes = await postMcp(
-    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } },
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: version } },
     provisioned.secret
   );
   assert.equal(initRes.status, 200);
   const initJson = (await initRes.json()) as any;
   assert.equal(initJson.result.serverInfo.name, "lynky");
+  assert.equal(initJson.result.protocolVersion, version);
 
   const notifRes = await postMcp(
     { jsonrpc: "2.0", method: "notifications/initialized" },
-    provisioned.secret
+    provisioned.secret,
+    version
   );
   assert.equal(notifRes.status, 202);
+
+  const listRequest = { jsonrpc: "2.0", id: 2, method: "tools/list" };
+  const listRes = await postMcp(listRequest, provisioned.secret, version);
+  assert.equal(listRes.status, 200);
+  const { result } = (await listRes.json()) as { result: { tools: { name: string }[] } };
+  assert.deepEqual(result.tools.map(({ name }) => name), ["shorten_url", "get_api_usage"]);
+
+  const unsupportedRes = await postMcp(listRequest, provisioned.secret, "1900-01-01");
+  assert.equal(unsupportedRes.status, 400);
+  const unsupportedBody = (await unsupportedRes.json()) as { error: { message: string } };
+  assert.match(unsupportedBody.error.message, /MCP-Protocol-Version/);
 
   // Clean & shorten 2 links (limit=2) -> third hits quota
   for (let i = 0; i < 2; i += 1) {

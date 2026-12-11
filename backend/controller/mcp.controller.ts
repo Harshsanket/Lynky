@@ -1,5 +1,9 @@
 import type { Request, Response } from "express";
-import { handleMcpMessage, parseMcpRequest } from "../service/mcp.service.js";
+import {
+  handleMcpMessage,
+  parseMcpRequest,
+  SUPPORTED_PROTOCOL_VERSIONS,
+} from "../service/mcp.service.js";
 import { markRequestMetric, setMetricErrorCode } from "../service/metrics.service.js";
 
 /**
@@ -10,6 +14,19 @@ export const mcpPostController = async (req: Request, res: Response) => {
 
   if (!parsed.ok) {
     return res.status(parsed.status).json(parsed.body);
+  }
+
+  const protocolVersion = req.get("MCP-Protocol-Version");
+  if (
+    parsed.request.method !== "initialize" &&
+    protocolVersion !== undefined &&
+    !SUPPORTED_PROTOCOL_VERSIONS.includes(protocolVersion)
+  ) {
+    return res.status(400).json({
+      jsonrpc: "2.0",
+      id: parsed.request.id ?? null,
+      error: { code: -32600, message: "Unsupported MCP-Protocol-Version header." },
+    });
   }
 
   const apiKeyId = req.apiKey?.id;

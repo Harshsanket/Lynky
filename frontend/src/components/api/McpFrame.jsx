@@ -5,18 +5,18 @@
 import { useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { mono } from "../../lib/theme";
-import { API_BASE_URL } from "../../lib/config";
+import { MCP_ENDPOINT_URL } from "../../lib/config";
 
 export default function McpFrame() {
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState("");
+  const copied = copyStatus === "copied";
 
-  const endpoint = `${API_BASE_URL}/mcp`;
   const configJson = JSON.stringify(
     {
       mcpServers: {
         lynky: {
           type: "http",
-          url: endpoint,
+          url: MCP_ENDPOINT_URL,
           headers: {
             Authorization: "Bearer <your-api-secret>",
           },
@@ -30,10 +30,9 @@ export default function McpFrame() {
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(configJson);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      setCopyStatus("copied");
     } catch {
-      setCopied(false);
+      setCopyStatus("failed");
     }
   };
 
@@ -82,11 +81,14 @@ export default function McpFrame() {
           ) : (
             <>
               <Copy className="h-3.5 w-3.5" />
-              <span>copy config</span>
+              <span>Copy configuration</span>
             </>
           )}
         </button>
       </div>
+      <p role="status" className={copyStatus === "failed" ? "px-5 py-2 text-sm text-(--color-dirty)" : "sr-only"}>
+        {copied ? "Configuration copied." : copyStatus === "failed" ? "Could not copy the configuration." : ""}
+      </p>
 
       <div className="grid sm:grid-cols-[92px_1fr]">
         <div

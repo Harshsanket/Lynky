@@ -63,7 +63,7 @@ test("handleMcpMessage handles initialize, ping, tools/list, and notifications",
   assert.equal(initRes.kind, "json");
   if (initRes.kind === "json") {
     assert.equal(initRes.status, 200);
-    assert.equal((initRes.body.result as any).protocolVersion, DEFAULT_PROTOCOL_VERSION);
+    assert.equal((initRes.body.result as any).protocolVersion, "2025-03-26");
     assert.equal((initRes.body.result as any).serverInfo.name, "lynky");
   }
 
@@ -91,6 +91,22 @@ test("handleMcpMessage handles initialize, ping, tools/list, and notifications",
       tools.map((t: any) => t.name),
       ["shorten_url", "get_api_usage"]
     );
+  }
+});
+
+test("initialize negotiates supported revisions and offers the newest supported fallback", async () => {
+  for (const [requested, expected] of [
+    ["2025-11-25", "2025-11-25"],
+    ["2025-06-18", "2025-06-18"],
+    ["2024-11-05", "2024-11-05"],
+    ["1900-01-01", DEFAULT_PROTOCOL_VERSION],
+  ]) {
+    const outcome = await handleMcpMessage(
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: requested } },
+      fakeKeyId
+    );
+    assert.equal(outcome.kind, "json");
+    assert.equal((outcome.body.result as { protocolVersion: string }).protocolVersion, expected);
   }
 });
 

@@ -7,12 +7,15 @@ import { recordTempCreateMetric } from "./temp-metrics.service.js";
 import { getPublicErrorMessage, PublicError } from "./public-error.service.js";
 import { logError } from "./logger.js";
 
-export const SUPPORTED_PROTOCOL_VERSIONS = [
-  "2025-03-26",
-  "2024-11-05",
-] as const;
+export const DEFAULT_PROTOCOL_VERSION = "2025-11-25";
+const LEGACY_STREAMABLE_VERSION = "2025-03-26";
 
-export const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
+export const SUPPORTED_PROTOCOL_VERSIONS: readonly string[] = [
+  DEFAULT_PROTOCOL_VERSION,
+  "2025-06-18",
+  LEGACY_STREAMABLE_VERSION,
+  "2024-11-05",
+];
 
 export const MCP_TOOLS = [
   {
@@ -188,12 +191,10 @@ export const handleMcpMessage = async (
       const requested =
         typeof reqMsg.params?.protocolVersion === "string"
           ? reqMsg.params.protocolVersion
-          : undefined;
-      const protocolVersion =
-        requested &&
-        (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(requested)
-          ? requested
-          : DEFAULT_PROTOCOL_VERSION;
+          : LEGACY_STREAMABLE_VERSION;
+      const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
+        ? requested
+        : DEFAULT_PROTOCOL_VERSION;
 
       return {
         kind: "json",
