@@ -109,11 +109,7 @@ app.use(
 );
 
 // Stateless Streamable HTTP MCP endpoint for AI agents.
-app.use(
-  "/api/v1/mcp",
-  databaseConnectionMiddleware,
-  mcpRoutes
-);
+app.use("/api/v1/mcp", mcpRoutes);
 
 // Short-code resolve API: POST `/api/v1/r/<code>` returns a verified destination.
 app.use("/api/v1", redirectRoutes);

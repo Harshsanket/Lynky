@@ -47,7 +47,7 @@ export default function MonthlyMetrics({ current, onExpired }) {
     if (!month || pending.current) return;
 
     setError("");
-    if (month === current.currentMonth) {
+    if (month === current?.currentMonth) {
       setHistory(null);
       return;
     }

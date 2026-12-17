@@ -201,15 +201,15 @@ test('Sysadmin enrolls a passkey, rotates sessions, and recovers once with the P
   await primary.page.clock.setFixedTime(new Date(hour + 61_000));
   assert.equal((await hourlyRead).status(), 200);
   assert.equal(await primary.page.getByRole('timer').textContent(), '58:59');
-  const monthly = primary.page.getByRole('region', { name: 'Request and runtime metrics' });
+  const monthly = primary.page.getByRole('region', { name: 'Link, error, and runtime metrics' });
   await monthly.getByRole('button', { name: 'Older month' }).click();
   await monthly.getByText(`${olderMonthName} · UTC`).waitFor();
   assert.equal(await monthly.getByText('41', { exact: true }).count(), 1);
   await monthly.getByRole('button', { name: 'Current month' }).click();
   await monthly.getByText(`${olderMonthName} · UTC`).waitFor({ state: 'hidden' });
   assert.ok((await primary.page.locator('main h2').allTextContents()).indexOf('API keys') <
-    (await primary.page.locator('main h2').allTextContents()).indexOf('Request and runtime metrics'));
-  await primary.page.getByText('Historical before/after · client TTFB unless marked server-side').waitFor();
+    (await primary.page.locator('main h2').allTextContents()).indexOf('Link, error, and runtime metrics'));
+  await primary.page.getByText('Mumbai production and Docker · client time to first byte').waitFor();
   const errors = primary.page.getByRole('region', { name: 'Recent errors' });
   assert.equal(await errors.locator('tbody tr').count(), 8);
   const scroll = await errors.evaluate((element) => {

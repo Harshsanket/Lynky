@@ -195,8 +195,7 @@ const API_Usage = () => {
           <div className="px-4 py-5 sm:px-6">
             {!usage && (
               <div
-                className="flex min-h-11 w-full items-center gap-2 rounded-md border px-3"
-                style={{ borderColor: 'var(--color-border)', backgroundColor: 'transparent' }}
+                className="flex min-h-11 w-full items-center gap-2 rounded-md border border-border bg-transparent px-3 transition-colors focus-within:border-ink"
               >
                 <input
                   type="password"

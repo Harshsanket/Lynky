@@ -457,7 +457,7 @@ Lynky is licensed under the GNU General Public License v3. See [LICENSE](./LICEN
 
 Proudly made in Mumbai by Harsh Sanket.
 
-GPT 6.2 Astra by OpenAI and Gemini 4 Neon by Google were used during development.
+GPT 6.3 Astra by OpenAI and Gemini 4 Neon by Google were used during development.
 
 ## Acknowledgments
 

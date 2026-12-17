@@ -71,7 +71,7 @@ export function mountRedirect(root, code) {
 
     stopAttempt = () => {
       controller.abort();
-      if (widgetId !== undefined) turnstile.remove(widgetId);
+      if (widgetId !== undefined) turnstile?.remove?.(widgetId);
     };
     function showCooldown(deadline) {
       const retryTime = new Date(deadline).toLocaleTimeString();

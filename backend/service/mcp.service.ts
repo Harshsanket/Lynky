@@ -33,6 +33,12 @@ export const MCP_TOOLS = [
       required: ["url"],
       additionalProperties: false,
     },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
   },
   {
     name: "get_api_usage",
@@ -42,6 +48,12 @@ export const MCP_TOOLS = [
       type: "object",
       properties: {},
       additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
     },
   },
 ] as const;
@@ -232,12 +244,18 @@ export const handleMcpMessage = async (
 
     case "tools/call": {
       const toolName = reqMsg.params?.name;
-      const args =
-        reqMsg.params?.arguments &&
-        typeof reqMsg.params.arguments === "object" &&
-        !Array.isArray(reqMsg.params.arguments)
-          ? (reqMsg.params.arguments as Record<string, unknown>)
-          : {};
+      const rawArgs = reqMsg.params?.arguments;
+      if (
+        rawArgs !== undefined &&
+        (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs))
+      ) {
+        return {
+          kind: "json",
+          status: 200,
+          body: rpcError(id, -32602, "Invalid tool arguments"),
+        };
+      }
+      const args = (rawArgs as Record<string, unknown> | undefined) ?? {};
 
       if (toolName === "get_api_usage") {
         try {
@@ -271,7 +289,7 @@ export const handleMcpMessage = async (
           });
           return {
             kind: "json",
-            status: 400,
+            status: 200,
             body: rpcError(id, -32602, "URL is required"),
           };
         }
@@ -353,7 +371,7 @@ export const handleMcpMessage = async (
 
       return {
         kind: "json",
-        status: 400,
+        status: 200,
         body: rpcError(id, -32602, `Unknown tool: ${String(toolName ?? "")}`),
       };
     }
@@ -361,7 +379,7 @@ export const handleMcpMessage = async (
     default: {
       return {
         kind: "json",
-        status: 404,
+        status: 200,
         body: rpcError(id, -32601, `Method not found: ${reqMsg.method}`),
       };
     }

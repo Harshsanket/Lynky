@@ -3,6 +3,20 @@
 @import "tailwindcss";
 @import "./theme.css";
 
+@theme inline {
+  --color-bg: var(--color-bg);
+  --color-bg-alt: var(--color-bg-alt);
+  --color-ink: var(--color-ink);
+  --color-ink-soft: var(--color-ink-soft);
+  --color-clean: var(--color-clean);
+  --color-clean-soft: var(--color-clean-soft);
+  --color-dirty: var(--color-dirty);
+  --color-border: var(--color-border);
+  --font-display: var(--font-display);
+  --font-body: var(--font-body);
+  --font-mono: var(--font-mono);
+}
+
 /* ---- Reset ---- */
 
 html,
@@ -44,7 +58,8 @@ body {
 /* ---- Reduced motion ---- */
 
 @media (prefers-reduced-motion: reduce) {
-  .url-result-reveal {
+  .url-result-reveal,
+  .url-result-reveal::after {
     animation: none;
   }
 }

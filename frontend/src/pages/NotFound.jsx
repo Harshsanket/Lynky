@@ -6,7 +6,7 @@ export default function NotFound() {
     typeof window !== "undefined" ? window.location.host : "lynky";
 
   return (
-    <div className="flex  flex-col bg-bg font-body text-ink">
+    <div className="flex flex-1 flex-col bg-bg font-body text-ink">
       <div className="paper-grain pointer-events-none fixed inset-0" />
 
       <div className="relative mx-auto flex w-full max-w-3xl flex-1 flex-col px-6 sm:px-8">
@@ -67,7 +67,7 @@ export default function NotFound() {
 
           <Link
             to="/"
-            className="mt-2 underline rounded-md bg-ink px-5 py-3 text-sm font-medium text-bg-alt transition-opacity hover:opacity-90"
+            className="mt-2 rounded-md bg-ink px-5 py-3 text-sm font-medium text-bg-alt transition-opacity hover:opacity-90"
           >
             <b>Back to lynky</b>
           </Link>

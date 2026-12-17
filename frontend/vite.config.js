@@ -53,7 +53,8 @@ export default defineConfig(({ mode }) => {
   return {
     ...(useLocalApiProxy ? {
       // The served MCP manifest uses same-origin paths, including in dev.
-      server: { proxy: { '/api/v1': apiUrl.origin } },
+      server: { proxy: { '/api/v1': apiUrl.origin, '/sysadmin/api': apiUrl.origin } },
+      preview: { proxy: { '/api/v1': apiUrl.origin, '/sysadmin/api': apiUrl.origin } },
     } : {}),
     plugins: [
       react(),

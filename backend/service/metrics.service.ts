@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ClientSession } from "mongoose";
+import mongoose, { type ClientSession } from "mongoose";
 import type { Request, Response } from "express";
 import {
   ErrorLog,
@@ -295,7 +295,7 @@ const recordErrorLog = async (
   res: Response,
   route: string
 ): Promise<void> => {
-  if (res.statusCode < 500) {
+  if (res.statusCode < 500 || mongoose.connection.readyState !== 1) {
     return;
   }
 
@@ -338,7 +338,13 @@ export const recordRequestMetrics = async (
   req: Request,
   res: Response
 ): Promise<void> => {
-  if (isRoutineAdminSuccess(res) || res.locals.skipRedisRequestMetrics) return;
+  if (isRoutineAdminSuccess(res)) return;
+
+  const route = requestRouteLabel(req);
+  if (res.locals.skipRedisRequestMetrics) {
+    await recordErrorLog(res, route);
+    return;
+  }
 
   const fields: Record<string, number> = {};
   if (res.statusCode >= 500) fields.status5xx = 1;
@@ -352,13 +358,13 @@ export const recordRequestMetrics = async (
   const hasMetrics = res.locals.successfulRedirect === true || Object.keys(fields).length > 0;
   if (res.locals.metricsSuppressed || isMetricsPaused()) {
     if (hasMetrics) markMetricsIncomplete();
+    await recordErrorLog(res, route);
     return;
   }
   // Legacy mode drains earlier buckets on later traffic, even when the
   // current response contributes no metrics of its own.
   if (!hasMetrics) return flushLegacyMetrics();
 
-  const route = requestRouteLabel(req);
   const recordedAt = Date.now();
   const epoch = minuteEpoch(new Date(recordedAt));
   try {
@@ -431,29 +437,32 @@ export interface DashboardMetrics {
 export const getDashboardMetrics = async (): Promise<DashboardMetrics> => {
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
   if (env.METRICS_MODE === "legacy" && !isMetricsPaused()) await flushOldMetrics();
-  const monthlyMetrics = await getMonthlyMetrics();
-  const stats = await getRolledUpStatsSnapshot();
-  const hourly = await MetricsHour.find({
-    windowStart: { $gte: since },
-  })
-    .sort({ windowStart: -1 })
-    .limit(500)
-    .lean();
-  const daily = await MetricsDaily.find({})
-    .sort({ windowStart: -1 })
-    .limit(30)
-    .lean();
-  const latestMinute = await MetricsMinute.findOne({})
-    .sort({ windowStart: -1 })
-    .lean();
-  const telemetry = await MetricsMinute.find({
-    route: "__telemetry__",
-    windowStart: { $gte: since },
-  })
-    .select({ _id: 0, windowStart: 1, eventLoopLagP99Ms: 1, rssMb: 1 })
-    .sort({ windowStart: 1 })
-    .lean();
-  const errors = await listErrors(100);
+
+  const [monthlyMetrics, stats, hourly, daily, latestMinute, telemetry, errors] = await Promise.all([
+    getMonthlyMetrics(),
+    getRolledUpStatsSnapshot(),
+    MetricsHour.find({
+      windowStart: { $gte: since },
+    })
+      .sort({ windowStart: -1 })
+      .limit(500)
+      .lean(),
+    MetricsDaily.find({})
+      .sort({ windowStart: -1 })
+      .limit(30)
+      .lean(),
+    MetricsMinute.findOne({})
+      .sort({ windowStart: -1 })
+      .lean(),
+    MetricsMinute.find({
+      route: "__telemetry__",
+      windowStart: { $gte: since },
+    })
+      .select({ _id: 0, windowStart: 1, eventLoopLagP99Ms: 1, rssMb: 1 })
+      .sort({ windowStart: 1 })
+      .lean(),
+    listErrors(100),
+  ]);
 
   const cache = { cacheHit: hourly.reduce((sum, entry) => sum + (entry.cacheHit ?? 0), 0) };
   const shortCodeExhausted = hourly.reduce(

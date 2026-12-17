@@ -8,6 +8,12 @@ export default defineConfig((configEnv) => ({
   build: {
     emptyOutDir: false,
     copyPublicDir: false,
-    rolldownOptions: { input: fileURLToPath(new URL("./redirect.html", import.meta.url)) },
+    rolldownOptions: {
+      input: fileURLToPath(new URL("./redirect.html", import.meta.url)),
+      output: {
+        entryFileNames: "assets/redirect-shell-[hash].js",
+        assetFileNames: "assets/redirect-shell-[hash][extname]",
+      },
+    },
   },
 }));

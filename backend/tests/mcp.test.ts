@@ -110,14 +110,14 @@ test("initialize negotiates supported revisions and offers the newest supported 
   }
 });
 
-test("handleMcpMessage returns JSON-RPC errors for unknown methods/tools and missing URL", async () => {
+test("handleMcpMessage returns HTTP 200 JSON-RPC errors for unknown methods/tools and invalid args", async () => {
   const unknownMethod = await handleMcpMessage(
     { jsonrpc: "2.0", id: 10, method: "resources/list" },
     fakeKeyId
   );
   assert.equal(unknownMethod.kind, "json");
   if (unknownMethod.kind === "json") {
-    assert.equal(unknownMethod.status, 404);
+    assert.equal(unknownMethod.status, 200);
     assert.equal((unknownMethod.body.error as any).code, -32601);
   }
 
@@ -132,14 +132,29 @@ test("handleMcpMessage returns JSON-RPC errors for unknown methods/tools and mis
   );
   assert.equal(unknownTool.kind, "json");
   if (unknownTool.kind === "json") {
-    assert.equal(unknownTool.status, 400);
+    assert.equal(unknownTool.status, 200);
     assert.equal((unknownTool.body.error as any).code, -32602);
+  }
+
+  const badArgs = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: 12,
+      method: "tools/call",
+      params: { name: "shorten_url", arguments: ["https://example.com"] },
+    },
+    fakeKeyId
+  );
+  assert.equal(badArgs.kind, "json");
+  if (badArgs.kind === "json") {
+    assert.equal(badArgs.status, 200);
+    assert.equal((badArgs.body.error as any).code, -32602);
   }
 
   const missingUrl = await handleMcpMessage(
     {
       jsonrpc: "2.0",
-      id: 12,
+      id: 13,
       method: "tools/call",
       params: { name: "shorten_url", arguments: {} },
     },
@@ -147,7 +162,7 @@ test("handleMcpMessage returns JSON-RPC errors for unknown methods/tools and mis
   );
   assert.equal(missingUrl.kind, "json");
   if (missingUrl.kind === "json") {
-    assert.equal(missingUrl.status, 400);
+    assert.equal(missingUrl.status, 200);
     assert.equal((missingUrl.body.error as any).code, -32602);
   }
 });

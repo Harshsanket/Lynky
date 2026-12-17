@@ -302,11 +302,7 @@ function UrlCleaner() {
       <div className="px-4 py-6 sm:px-6 sm:py-8">
         <form onSubmit={handleSubmit} noValidate>
           <div
-            className="flex min-h-11 w-full items-center gap-2 rounded-md border px-3"
-            style={{
-              borderColor: 'var(--color-border)',
-              backgroundColor: 'transparent',
-            }}
+            className="flex min-h-11 w-full items-center gap-2 rounded-md border border-border bg-transparent px-3 transition-colors focus-within:border-ink"
           >
             <div className="min-w-0 flex-1 overflow-hidden">
               {!result ? (
@@ -363,7 +359,7 @@ function UrlCleaner() {
                   {copied ? (
                     <Check className="h-4 w-4" />
                   ) : (
-                    <Copy className="h-4 w-4 hover:text-black" />
+                    <Copy className="h-4 w-4 hover:text-ink" />
                   )}
                 </button>
 
@@ -379,7 +375,7 @@ function UrlCleaner() {
                     opacity: clearDisabled ? 0.4 : 1,
                   }}
                 >
-                  <X className="h-4 w-4 hover:text-black" />
+                  <X className="h-4 w-4 hover:text-ink" />
                 </button>
               </div>
             ) : (

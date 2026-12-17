@@ -60,6 +60,13 @@ const sendResolvedDestination = (res: Response, originalUrl: string, source: "ca
   sendSuccessfulRedirect(res, originalUrl);
   markRequestMetric(res, "redirects");
   if (source === "cache") markRequestMetric(res, "cacheHit");
+  if (env.CLICK_STORAGE_MODE === "exact") {
+    runInBackground(recordSuccessfulRedirect, {
+      event: "redirect_background_failed",
+      maxAttempts: 1,
+    });
+    return;
+  }
   if (res.locals.metricsSuppressed || isMetricsPaused()) return;
 
   if (env.METRICS_MODE === "stream" && env.CLICK_STORAGE_MODE === "hybrid") {
