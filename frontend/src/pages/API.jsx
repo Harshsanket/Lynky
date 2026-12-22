@@ -34,7 +34,6 @@ const inlineLink = "text-(--color-ink) underline underline-offset-4 hover:text-(
 export default function API() {
   return (
     <main className="mx-auto w-full max-w-210 px-6 py-12 sm:px-8 sm:py-16">
-      <title>API guide · Lynky</title>
       <header className="pb-16 sm:pb-20">
         <div className="flex items-center gap-3">
           <span
@@ -96,8 +95,9 @@ export default function API() {
       <Section id="usage" mark="03 / usage" title="Read your monthly usage">
         <p>
           The usage endpoint returns the current UTC month, the number of
-          slots used, the monthly limit, and the total for the last 12 months.
-          A usage request uses no shortening slots.
+          slots used, the monthly limit, and the total across this month and the previous 11 UTC months.
+          Checking usage takes no shortening slots and has separate hourly
+          and per-IP limits. Use Refresh usage to request a new reading.
         </p>
         <CodeFrame
           method="GET"

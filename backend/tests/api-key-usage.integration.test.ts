@@ -29,7 +29,8 @@ const {
   ApiKeyError,
   decrementApiKeyUsage,
   deleteApiKey,
-  findAndRolloverApiKey,
+  findActiveApiKey,
+  getApiKeyUsageById,
   incrementApiKeyUsage,
   listApiKeys,
   MONTHLY_LINK_LIMIT,
@@ -41,6 +42,11 @@ const {
 const run = testMongoUri ? test : test.skip;
 const createdHashes: string[] = [];
 const createdKeyIds: Types.ObjectId[] = [];
+
+const monthsAgo = (count: number) => {
+  const now = new Date();
+  return getUsageMonth(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - count, 1)));
+};
 
 const makeKey = async (overrides: Record<string, unknown> = {}) => {
   const key = await ApiKey.create({
@@ -89,9 +95,9 @@ run("increments usage for the current month", async () => {
 
 run("rolls over cleanly at a month boundary", async () => {
   const key = await makeKey({
-    usageMonth: "2000-01",
+    usageMonth: monthsAgo(1),
     monthlyUsageCount: 5,
-    usageHistory: [{ month: "2000-01", count: 5 }],
+    usageHistory: [{ month: monthsAgo(1), count: 5 }],
   });
 
   assert.equal(await incrementApiKeyUsage(key._id), true);
@@ -102,7 +108,7 @@ run("rolls over cleanly at a month boundary", async () => {
   assert.equal(updated?.usageMonth, getUsageMonth());
   assert.deepEqual(
     updated?.usageHistory.find(
-      (entry) => entry.month === "2000-01"
+      (entry) => entry.month === monthsAgo(1)
     )?.count,
     5
   );
@@ -220,7 +226,7 @@ run("resets current-month usage while preserving prior months", async () => {
     monthlyUsageCount: 7,
     usageMonth: currentMonth,
     usageHistory: [
-      { month: "2000-01", count: 4 },
+      { month: monthsAgo(1), count: 4 },
       { month: currentMonth, count: 7 },
     ],
   });
@@ -236,7 +242,7 @@ run("resets current-month usage while preserving prior months", async () => {
 
   assert.equal(stored?.usageMonth, currentMonth);
   assert.equal(
-    stored?.usageHistory.find((entry) => entry.month === "2000-01")
+    stored?.usageHistory.find((entry) => entry.month === monthsAgo(1))
       ?.count,
     4
   );
@@ -340,7 +346,7 @@ run("deletes a key permanently and its secret stops authenticating", async () =>
   );
 
   await assert.rejects(
-    () => findAndRolloverApiKey(secret),
+    () => findActiveApiKey(secret),
     (error: unknown) =>
       error instanceof ApiKeyError && error.statusCode === 401
   );
@@ -357,6 +363,38 @@ run("deletes a disabled key and returns null for an unknown id", async () => {
     await deleteApiKey(new mongoose.Types.ObjectId()),
     null
   );
+});
+
+run("usage includes the current and previous 11 UTC months even for inactive keys", async () => {
+  const key = await makeKey({
+    usageMonth: monthsAgo(2),
+    monthlyUsageCount: 3,
+    usageHistory: [
+      { month: monthsAgo(12), count: 100 },
+      { month: monthsAgo(11), count: 7 },
+      { month: monthsAgo(2), count: 3 },
+    ],
+  });
+  const usage = await getApiKeyUsageById(key._id);
+  assert.equal(usage.month, getUsageMonth());
+  assert.equal(usage.currentUsage, 0);
+  assert.equal(usage.totalUsage12m, 10);
+  const listed = (await listApiKeys()).find(entry => entry.id === String(key._id));
+  assert.equal(listed?.usage.total12m, 10);
+  assert.equal(listed?.usage.current, 0);
+  assert.equal(await incrementApiKeyUsage(key._id), true);
+  assert.equal((await getApiKeyUsageById(key._id)).totalUsage12m, 11);
+  const stored = await ApiKey.findById(key._id).lean();
+  assert.equal(stored?.usageHistory.length, 3);
+});
+
+run("a delayed reservation cannot rewind the active month", async () => {
+  const key = await makeKey({ usageMonth: "2026-12" });
+  assert.equal(await incrementApiKeyUsage(key._id, "2027-01"), true);
+  assert.equal(await incrementApiKeyUsage(key._id, "2026-12"), false);
+  const stored = await ApiKey.findById(key._id).lean();
+  assert.equal(stored?.usageMonth, "2027-01");
+  assert.equal(stored?.monthlyUsageCount, 1);
 });
 
 run("refund after rollover corrects only the reserved month", async () => {

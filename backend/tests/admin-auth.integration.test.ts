@@ -1,5 +1,6 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import type { Request } from "express";
 
 const testMongoUri = process.env.TEST_MONGODB_URI?.replace(/\/[^/?]+(\?.*)?$/, "/lynky-admin-passkey-tests$1");
@@ -7,6 +8,7 @@ Object.assign(process.env, {
   NODE_ENV: "test", MONGODB_URI: testMongoUri ?? "mongodb://127.0.0.1:1/lynky-auth-test",
   ENCRYPTION_KEY: "test-encryption-key-0123456789abcdef", PUBLIC_URL: "https://lynky.test",
   EXPIRATION_DAYS: "30", SYSADMIN_RECOVERY_PEPPER: "ab".repeat(32),
+  SYSADMIN_RATE_LIMIT_PER_HOUR: "1",
 });
 
 const { default: mongoose } = await import("mongoose");
@@ -15,7 +17,7 @@ const { SysadminAccount, SysadminChallenge, SysadminThrottle } = await import(".
 const { seedAdminSession } = await import("./fixtures/sysadmin-session.js");
 const {
   ADMIN_SESSION_COOKIE, ADMIN_SESSION_SLIDING_MS, ADMIN_SESSION_ABSOLUTE_MS,
-  getAdminSessionFromRequest, touchAdminSession, endAdminSession, newAdminToken,
+  getAdminOrigin, getAdminSessionFromRequest, touchAdminSession, endAdminSession, newAdminToken,
   provisionSysadmin, startEnrollment, getSetupState, enrollmentOptions,
 } = await import("../service/admin-auth.service.js");
 const { reserveAdminAttempt, coolDownAdminAttempt } = await import("../service/admin-throttle.service.js");
@@ -72,6 +74,37 @@ run("session polling does not extend inactivity and older logout cannot revoke a
   assert.ok(await getAdminSessionFromRequest(request(second)));
   await endAdminSession(request(second));
   assert.equal(await getAdminSessionFromRequest(request(second)), null);
+});
+
+run("session checks, activity and sign-out remain available after the dashboard hits its limit", async (t) => {
+  const { default: app } = await import("../src/app.js");
+  const { flushBackgroundTasksForTests } = await import("../src/utils/background.js");
+  const { sessionId, csrfToken } = await seedAdminSession();
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await flushBackgroundTasksForTests();
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const base = `http://127.0.0.1:${address.port}/sysadmin/api`;
+  const headers = {
+    cookie: `${ADMIN_SESSION_COOKIE}=${sessionId}`,
+    origin: getAdminOrigin(),
+    "x-csrf-token": csrfToken,
+  };
+  const call = (path: string, method = "GET") => fetch(base + path, { method, headers });
+
+  assert.equal((await call("/session")).status, 200);
+  assert.equal((await call("/api-keys")).status, 200);
+  assert.equal((await call("/api-keys")).status, 429);
+  const check = await call("/session");
+  assert.equal(check.headers.get("cache-control"), "no-store");
+  assert.equal((await check.json()).data.authenticated, true);
+  assert.equal((await call("/session/activity", "POST")).status, 200);
+  assert.equal((await call("/logout", "POST")).status, 200);
+  assert.equal((await call("/session").then((response) => response.json())).data.authenticated, false);
 });
 
 run("cooldown is shared by scope and source and stops further reservations", async () => {

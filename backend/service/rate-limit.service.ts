@@ -3,7 +3,9 @@ import { runInBackground } from "../src/utils/background.js";
 import { cachedLinkKey } from "./link-cache.service.js";
 import type { TrafficScope } from "./traffic-quota.service.js";
 
-const hourKey = (date = new Date(), scope?: TrafficScope): string =>
+type HourlyScope = TrafficScope | "usage";
+
+const hourKey = (date = new Date(), scope?: HourlyScope): string =>
   `rl:${scope ?? "global"}:${Math.floor(date.getTime() / 3_600_000)}`;
 
 const secondsUntilNextHour = (date = new Date()): number =>
@@ -14,7 +16,7 @@ const secondsUntilNextHour = (date = new Date()): number =>
  * public traffic for overload detection and dynamic click accounting.
  */
 export const recordHourlyTraffic = async (
-  scope?: TrafficScope, units = 1
+  scope?: HourlyScope, units = 1
 ) => {
   const now = new Date();
   const key = hourKey(now, scope);
@@ -54,7 +56,7 @@ export const recordRedirectTrafficAndReadCache = async (
 // The signed worker also sweeps old keys within a bounded window.
 export const cleanupHourlyRateBuckets = async (now = new Date()): Promise<void> => {
   const hour = Math.floor(now.getTime() / 3_600_000);
-  const scopes = [undefined, "api", "sysadmin"] as const;
+  const scopes = [undefined, "api", "usage", "sysadmin"] as const;
   const obsolete = Array.from({ length: 48 }, (_, offset) => {
     const bucket = new Date((hour - 2 - offset) * 3_600_000);
     return scopes.map((scope) => hourKey(bucket, scope));

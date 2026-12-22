@@ -1,8 +1,5 @@
-import { useEffect, useState } from "react";
 import { CircleArrowOutUpRightIcon } from "lucide-react";
-import { getAdminProviderUsage } from "../api/admin.api";
 
-const REFRESH_INTERVAL_MS = 15 * 60 * 1000;
 const providers = [
   ["vercel", "Vercel", "https://vercel.com/dashboard"],
   ["redis", "Upstash Redis", "https://console.upstash.com/redis"],
@@ -38,55 +35,12 @@ function MeterValue({ meter }) {
   return unit === "count" ? displayed : `${displayed} ${unit}`;
 }
 
-export default function ProviderUsage({ csrfToken, onExpired }) {
-  const [readings, setReadings] = useState(null);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    let pending;
-    let timer;
-    const stop = () => {
-      clearTimeout(timer);
-      pending?.abort();
-      pending = undefined;
-    };
-    const refresh = () => {
-      if (document.visibilityState !== "visible") {
-        stop();
-        return;
-      }
-      if (pending) return;
-      clearTimeout(timer);
-      const controller = new AbortController();
-      pending = controller;
-      getAdminProviderUsage(csrfToken, controller.signal).then(({ data }) => {
-        if (controller.signal.aborted) return;
-        setReadings(data);
-        setError("");
-      }).catch((failure) => {
-        if (controller.signal.aborted) return;
-        if (failure.status === 401) onExpired();
-        else setError("Unable to load provider usage.");
-      }).finally(() => {
-        if (pending !== controller) return;
-        pending = undefined;
-        timer = setTimeout(refresh, REFRESH_INTERVAL_MS);
-      });
-    };
-
-    refresh();
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      document.removeEventListener("visibilitychange", refresh);
-      stop();
-    };
-  }, [csrfToken, onExpired]);
-
+export default function ProviderUsage({ readings, error }) {
   return (
     <section className="flex min-w-0 flex-col gap-4 border-t border-border pt-8" aria-labelledby="provider-usage-title">
       <div>
         <h2 id="provider-usage-title" className="font-display text-2xl">Provider usage</h2>
-        <p className="mt-1 text-sm text-ink-soft">Checks on open and about every 15 minutes while this page is visible.</p>
+        <p className="mt-1 text-sm text-ink-soft">Refresh metrics to check provider usage. Lynky reuses readings for up to 15 minutes.</p>
       </div>
       {error && <p role="alert" className="text-sm text-dirty">{error}</p>}
       <div className="grid gap-3 sm:grid-cols-2" aria-busy={!readings && !error}>

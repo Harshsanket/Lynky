@@ -1,6 +1,7 @@
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import type { NextFunction, Request, Response } from "express";
 import { env } from "../src/config/env.js";
+import { connectDatabase } from "../database/index.database.js";
 import { logError, logWarn } from "../service/logger.js";
 import { recordHourlyTraffic } from "../service/rate-limit.service.js";
 import { CacheRateLimitStore } from "../service/rate-limit-store.service.js";
@@ -59,19 +60,29 @@ const unavailable = (res: Response): void => {
 
 const rateLimitMessage = "Too many requests. Please try again later.";
 const apiWindowMs = 15 * 60 * 1_000;
-const sharedApiIpLimit = env.TRAFFIC_LIMITS.api.per15Minutes > 0 ? rateLimit({
+const apiIpLimit = (scope: "api" | "usage") => env.TRAFFIC_LIMITS.api.per15Minutes > 0 ? rateLimit({
   windowMs: apiWindowMs,
   limit: env.TRAFFIC_LIMITS.api.per15Minutes,
   keyGenerator: (req) => ipKeyGenerator(getClientIp(req)),
   handler: (_req, res) => {
     recordTempRateLimitHit();
-    logWarn("rate_limited", { scope: "api", window: "quarter" });
+    logWarn("rate_limited", { scope, window: "quarter" });
     res.status(429).json({ success: false, message: rateLimitMessage });
   },
-  store: new CacheRateLimitStore("rl:api-ip", apiWindowMs, !env.isProduction),
+  store: new CacheRateLimitStore(`rl:${scope}-ip`, apiWindowMs, !env.isProduction),
   standardHeaders: "draft-8",
   legacyHeaders: false,
 }) : null;
+const sharedApiIpLimit = apiIpLimit("api");
+const usageIpLimit = apiIpLimit("usage");
+
+// Per-client MongoDB windows keep session checks and sign-out available even
+// when the dashboard has used its allowance. Activity can occur every 15s.
+const sessionLimits = new Map([
+  ["GET /sysadmin/api/session", { scope: "session-read", limit: 60 }],
+  ["POST /sysadmin/api/session/activity", { scope: "session-activity", limit: 90 }],
+  ["POST /sysadmin/api/logout", { scope: "logout", limit: 15 }],
+]);
 
 const admitScopedBudget = async (
   res: Response, scope: TrafficScope, units: number, path: string, method: string
@@ -115,11 +126,35 @@ export const rateLimitMiddleware = async (
   req: Request, res: Response, next: NextFunction
 ): Promise<void> => {
   const path = (req.path ?? "").toLowerCase();
-  if (exemptPaths.has(path.replace(/\/$/, ""))) return next();
+  const route = path.replace(/\/$/, "");
+  if (exemptPaths.has(route)) return next();
 
   const scope = trafficScope(path);
-  const units = scope === "sysadmin" && (req.method === "GET" || req.method === "HEAD") &&
-    /^\/sysadmin\/api\/dashboard\/?$/.test(path) ? 2 : 1;
+  const read = req.method === "GET" || req.method === "HEAD";
+  const sessionLimit = scope === "sysadmin" && sessionLimits.get(`${read ? "GET" : req.method} ${route}`);
+  if (sessionLimit) {
+    res.setHeader("Cache-Control", "no-store");
+    const { reserveAdminAttempt, AdminThrottleError } = await import("../service/admin-throttle.service.js");
+    try {
+      await connectDatabase();
+      await reserveAdminAttempt(sessionLimit.scope, ipKeyGenerator(getClientIp(req)), sessionLimit.limit);
+    } catch (error) {
+      res.locals.skipRedisRequestMetrics = true;
+      if (error instanceof AdminThrottleError) {
+        recordTempRateLimitHit();
+        logWarn("rate_limited", { scope: sessionLimit.scope, window: "quarter" });
+        res.setHeader("Retry-After", String(error.retryAfter));
+        res.status(429).json({ success: false, message: error.message });
+      } else {
+        logError("session_limit_unavailable", error, { scope: sessionLimit.scope });
+        unavailable(res);
+      }
+      return;
+    }
+    res.locals.sessionTraffic = true;
+    return next();
+  }
+  const units = read && route === "/sysadmin/api/dashboard" ? 2 : 1;
   if (scope && !await admitScopedBudget(res, scope, units, path, req.method)) return;
 
   const redirectCode = ["GET", "HEAD", "POST"].includes(req.method) ? /^\/api\/v1\/r\/([0-9A-Za-z]{1,64})\/?$/i.exec(req.path)?.[1] : undefined;
@@ -150,7 +185,11 @@ export const rateLimitMiddleware = async (
 
   try {
     if (env.isProduction && !canUseRedis()) throw new Error("Redis circuit open");
-    const result = await recordHourlyTraffic(scope, units);
+    // Usage reads share the API's monthly Redis budget but have independent
+    // hourly and per-IP counters.
+    const usageRead = read && route === "/api/v1/api/stats/usage";
+    const hourlyScope = usageRead ? "usage" : scope;
+    const result = await recordHourlyTraffic(hourlyScope, units);
     const hourLimit = env.TRAFFIC_LIMITS[scope].perHour;
     if (hourLimit) {
       res.setHeader("X-RateLimit-Limit", String(hourLimit));
@@ -159,15 +198,16 @@ export const rateLimitMiddleware = async (
 
       if (result.count > hourLimit) {
         recordTempRateLimitHit();
-        logWarn("rate_limited", { scope, window: "hour" });
+        logWarn("rate_limited", { scope: hourlyScope, window: "hour" });
         res.setHeader("Retry-After", String(result.retryAfterSeconds));
         res.status(429).json({ success: false, message: rateLimitMessage });
         return;
       }
     }
 
-    if (scope === "api" && sharedApiIpLimit) {
-      await sharedApiIpLimit(req, res, (error?: unknown) => {
+    const ipLimit = usageRead ? usageIpLimit : sharedApiIpLimit;
+    if (scope === "api" && ipLimit) {
+      await ipLimit(req, res, (error?: unknown) => {
         if (!error) return next();
         reportRedisUnavailable();
         res.locals.metricsSuppressed = true;

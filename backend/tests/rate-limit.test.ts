@@ -97,13 +97,13 @@ test("middleware returns 429 with Retry-After when the budget is exhausted", asy
   const next = () => {
     nextCalls++;
   };
-  const session = { path: "/sysadmin/api/session", method: "GET" } as any;
+  const metrics = { path: "/sysadmin/api/metrics", method: "GET" } as any;
 
-  await rateLimitMiddleware(session, makeRes() as any, next as any);
-  await rateLimitMiddleware(session, makeRes() as any, next as any);
+  await rateLimitMiddleware(metrics, makeRes() as any, next as any);
+  await rateLimitMiddleware(metrics, makeRes() as any, next as any);
   const third = makeRes();
 
-  await rateLimitMiddleware(session, third as any, next as any);
+  await rateLimitMiddleware(metrics, third as any, next as any);
 
   assert.equal(nextCalls, 2);
   assert.equal(third.statusCode, 429);

@@ -29,16 +29,19 @@
     ]
   },
   "protocolVersions": ["2025-11-25", "2025-06-18", "2025-03-26"],
+  "legacyJsonProtocolVersions": ["2024-11-05"],
   "connection": {
     "stateless": true,
     "batch": false,
     "sequence": ["initialize", "notifications/initialized", "tools/list", "tools/call"],
     "protocolVersionHeader": "Send the negotiated MCP-Protocol-Version on requests after initialize.",
+    "requestId": "Use a string or integer for each JSON-RPC request.",
     "notifications": "Omit the JSON-RPC ID. Accepted notifications return HTTP 202 with an empty body."
   },
   "tools": {
     "shorten_url": {
-      "description": "Clean an HTTP(S) URL and return its short URL.",
+      "description": "Clean and shorten a public HTTP(S) URL. Repeating a successful call spends another slot and can extend expiry.",
+      "annotations": { "readOnlyHint": false, "idempotentHint": false },
       "inputSchema": {
         "type": "object",
         "properties": { "url": { "type": "string", "description": "HTTP(S) URL" } },
@@ -49,7 +52,8 @@
       "quotaUnitsOnSuccess": 1
     },
     "get_api_usage": {
-      "description": "Read the current monthly quota and 12-month usage total for the bearer API key.",
+      "description": "Check the UTC monthly quota, current usage and 12-month total without spending a shortening slot.",
+      "annotations": { "readOnlyHint": true, "idempotentHint": true },
       "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
       "resultFields": ["month", "currentUsage", "monthlyLimit", "totalUsage12m"],
       "quotaUnitsOnSuccess": 0
@@ -60,7 +64,7 @@
   "errors": {
     "http401": "Missing or invalid API key.",
     "http403": "Disabled API key or rejected proxy access.",
-    "http429": "Request rate limit.",
+    "http429": "Request limit reached. Wait for the Retry-After interval before trying again.",
     "jsonRpcError": "Check error.code and error.message.",
     "toolError": "Check result.content for the reason, including validation and monthly quota failures."
   },
@@ -74,6 +78,12 @@
         "capabilities": {},
         "clientInfo": { "name": "example-agent", "version": "1.0.0" }
       }
+    },
+    "verifyUsage": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "method": "tools/call",
+      "params": { "name": "get_api_usage", "arguments": {} }
     },
     "shorten": {
       "jsonrpc": "2.0",

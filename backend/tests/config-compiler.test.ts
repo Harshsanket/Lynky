@@ -12,7 +12,7 @@ process.env.PUBLIC_URL = "https://lynky.test";
 process.env.EXPIRATION_DAYS = "30";
 process.env.BLOCKLIST_FAILURE_MODE = "open";
 
-const { compileConfig } = await import(
+const { compileConfig, extractHostHints } = await import(
   "../scripts/config/compiler.js"
 );
 const { loadCompiledArtifacts, ArtifactError } = await import(
@@ -39,6 +39,15 @@ const compileFixture = (outDir: string) =>
     outDir,
     builtAt: "2026-01-01T00:00:00.000Z",
   });
+
+test("the host prefilter keeps each literal hostname alternative", () => {
+  const hints = extractHostHints("^https?:\\/\\/(?:[a-z0-9-]+\\.)*?(youtube\\.com|youtu\\.be)");
+  assert.ok(hints.includes("youtube.com"));
+  assert.ok(hints.includes("youtu.be"));
+  const grouped = extractHostHints("^https?://(?:foo|bar)\\.example");
+  assert.ok(grouped.includes("foo.example"));
+  assert.ok(grouped.includes("bar.example"));
+});
 
 test("compiles deterministic artifacts", () => {
   const first = temporaryDir();

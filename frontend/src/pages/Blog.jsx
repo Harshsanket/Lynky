@@ -56,7 +56,6 @@ const Field = ({ label, value, note }) => (
 const Blog = () => {
   return (
     <main className="mx-auto w-full max-w-210 px-6 pt-0 pb-12 sm:px-8 sm:pt-0 sm:pb-16">
-      <title>Engineering notes · Lynky</title>
       <style>{MOTION_STYLES}</style>
 
       {/* HEADER */}
@@ -865,10 +864,10 @@ const Blog = () => {
           caption="Planned application limits"
           columns={["Traffic", "Limit", "Scope"]}
           rows={[
-            ["External API and MCP", "200 / UTC hour · 60 / IP / 15 min", "Both transports share the hourly and per-IP budgets"],
+            ["External API and MCP", "200 / UTC hour · 60 / IP / 15 min", "REST shortening and MCP share both counters. Usage reads have separate counters at the same limits."],
             ["External API and MCP Redis budget", "149,272 / UTC month", "Nine command units reserved per attempt, up to 16,585 attempts"],
             ["Sysadmin", "60 / UTC hour · 30 / 15 min", "The combined dashboard read consumes two units"],
-            ["Sysadmin Redis budget", "5,000 / UTC month", "Routine session checks use one command. Manual flushes draw from this budget."],
+            ["Sysadmin Redis budget", "5,000 / UTC month", "Dashboard reads and manual flushes draw from this budget. Routine session checks use MongoDB."],
             ["API key creation quota", "10,000 / key / UTC month", "Shared by REST, iPhone Shortcut, and MCP"],
           ]}
           minWidth={530}
@@ -1071,8 +1070,8 @@ const Blog = () => {
         <p>
           A successful sign-in replaces the active session. The backend checks
           it against MongoDB on protected requests. The deadline is 15 idle
-          minutes or two hours from sign-in, whichever comes first. Dashboard
-          polling does not extend it. Session checks, origin checks, and a CSRF
+          minutes or two hours from sign-in, whichever comes first. Only user
+          activity extends the idle deadline. Session checks, origin checks, and a CSRF
           token protect dashboard changes. API key mutations check the active
           session in the same transaction as the write.
         </p>
@@ -1098,24 +1097,24 @@ const Blog = () => {
           columns={["Data", "When it refreshes"]}
           minWidth={0}
           rows={[
-            ["Lynky metrics and recent errors", "On open, one minute after the scheduled hourly run while visible, and after an on-demand flush."],
+            ["Lynky metrics", "Once when the dashboard opens and when you select Refresh metrics now."],
+            ["Recent errors", "When you request them."],
             ["API keys", "On open and after changes to a key."],
             ["Monthly request history", "The current UTC month loads with the dashboard. Earlier months load when the operator selects them."],
             ["Session status", "On return to the tab and within 60 seconds of the last validation while visible. A successful activity update can satisfy the check."],
-            ["Provider usage", "On open, when the tab returns to view, and about every 15 minutes while it stays visible. The backend reuses a saved result if it checked the provider in the last 15 minutes."],
+            ["Provider usage", "On open and when you select Refresh metrics now. The backend reuses readings for up to 15 minutes."],
           ]}
         />
         <p>
-          A fresh passkey sign-in and dashboard load used seven Redis
-          commands in the local test. A routine session check used one.
-          The initial dashboard request combines metrics and API keys while
-          consuming two rate-limit units. At ten sign-ins a day for 31 days,
-          the measured path uses 2,170 commands. One extra session check per
-          visit puts that example at 2,480 commands. Further activity,
-          provider reads, and manual flushes add to the 5,000-command budget.
+          The initial dashboard request combines metrics and API keys and
+          uses two rate-limit units. Provider usage takes one more. Session
+          checks, activity updates, and sign-out have independent per-IP
+          limits in MongoDB, so the operator can still sign out after
+          reaching the dashboard limit.
         </p>
         <p>
-          The dashboard shows a countdown to the next scheduled refresh.
+          The countdown tracks the next server rollup. The displayed readings
+          stay in place until you refresh them.
           {" "}<strong>Refresh metrics now</strong> requests an immediate flush
           when metrics ingestion and the worker are available.
         </p>

@@ -176,12 +176,11 @@ test("validates PUBLIC_URL shape", () => {
     /PUBLIC_URL must be a valid/
   );
 
-  const env = loadEnv({
-    ...baseEnv,
-    PUBLIC_URL: "https://example.com/lynky/",
-  });
-
-  assert.equal(env.PUBLIC_URL, "https://example.com/lynky");
+  for (const url of ["https://example.com/lynky/", "https://example.com/lynky"]) {
+    assert.throws(() => loadEnv({ ...baseEnv, PUBLIC_URL: url }), /without a subpath/);
+  }
+  const env = loadEnv({ ...baseEnv, PUBLIC_URL: "https://example.com/" });
+  assert.equal(env.PUBLIC_URL, "https://example.com");
 });
 
 test("validates FRONTEND_URL as an origin", () => {

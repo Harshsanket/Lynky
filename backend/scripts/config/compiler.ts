@@ -132,42 +132,26 @@ export const extractHostHints = (urlPattern: string): string[] => {
     pattern = pattern.replace(group, "");
   }
 
-  // `(youtube\.com|youtu\.be)` — keep the first alternative for the hint.
-  if (pattern.startsWith("(")) {
-    const close = pattern.indexOf(")");
-
-    if (close !== -1) {
-      const firstAlternative = pattern
-        .slice(1, close)
-        .split("|")[0];
-      pattern = `${firstAlternative ?? ""}${pattern.slice(close + 1)}`;
-    }
-  }
-
   pattern = pattern.replace(/\\\./g, ".").replace(/\\-/g, "-");
 
-  const literal = pattern.match(/^[a-z0-9.-]+/i)?.[0]?.toLowerCase();
-
-  if (!literal) {
-    return [];
+  // Expand literal alternatives, including a common prefix or suffix. A
+  // complex leading group cannot safely narrow the candidate set.
+  const group = /^([a-z0-9.-]*)\((?:\?:)?([a-z0-9.|-]+)\)/i.exec(pattern);
+  let branches = [pattern];
+  if (group && group[2]!.includes("|")) {
+    const suffix = pattern.slice(group[0].length);
+    if (/^[?*{]/.test(suffix)) return [];
+    branches = group[2]!.split("|").map((part) => group[1]! + part + suffix);
   }
 
-  const trimmed = literal.replace(/\.+$/, "");
-
-  if (!isValidHostHint(trimmed)) {
-    return [];
+  const hints = new Set<string>();
+  for (const branch of branches) {
+    const literal = branch.match(/^[a-z0-9.-]+/i)?.[0]?.toLowerCase().replace(/\.+$/, "");
+    if (!literal || !isValidHostHint(literal)) return [];
+    hints.add(literal);
+    const labels = literal.split(".");
+    if (labels.length === 2) hints.add(labels[0]!);
   }
-
-  const hints = new Set<string>([trimmed]);
-  const labels = trimmed.split(".");
-
-  // A two-label literal such as `nikkei.co` may be followed by an alternation
-  // (`(?:m|.jp)`), so keep the first label as a stem candidate too. The regex
-  // still verifies the full provider match.
-  if (labels.length === 2) {
-    hints.add(labels[0]!);
-  }
-
   return [...hints].sort();
 };
 

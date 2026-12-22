@@ -2,12 +2,13 @@
  * McpFrame — copyable MCP client configuration card for `POST /api/v1/mcp`.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { mono } from "../../lib/theme";
 import { MCP_ENDPOINT_URL } from "../../lib/config";
 
 export default function McpFrame() {
+  const config = useRef(null);
   const [copyStatus, setCopyStatus] = useState("");
   const copied = copyStatus === "copied";
 
@@ -33,6 +34,8 @@ export default function McpFrame() {
       setCopyStatus("copied");
     } catch {
       setCopyStatus("failed");
+      config.current?.focus();
+      config.current?.select();
     }
   };
 
@@ -45,7 +48,7 @@ export default function McpFrame() {
       }}
     >
       <div
-        className="flex items-center justify-between gap-4 border-b px-5 py-3"
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3"
         style={{ borderColor: "var(--color-border)" }}
       >
         <div className="flex items-center gap-3">
@@ -87,7 +90,7 @@ export default function McpFrame() {
         </button>
       </div>
       <p role="status" className={copyStatus === "failed" ? "px-5 py-2 text-sm text-(--color-dirty)" : "sr-only"}>
-        {copied ? "Configuration copied." : copyStatus === "failed" ? "Could not copy the configuration." : ""}
+        {copied ? "Configuration copied." : copyStatus === "failed" ? "The configuration is selected. Use your device’s Copy command." : ""}
       </p>
 
       <div className="grid sm:grid-cols-[92px_1fr]">
@@ -103,12 +106,17 @@ export default function McpFrame() {
           </span>
         </div>
 
-        <pre
-          className="overflow-x-auto px-5 py-5 text-xs leading-[1.8]"
+        <textarea
+          ref={config}
+          aria-label="MCP client configuration"
+          readOnly
+          spellCheck={false}
+          value={configJson}
+          rows={configJson.split("\n").length}
+          wrap="off"
+          className="min-w-0 w-full resize-y overflow-x-auto bg-transparent px-5 py-5 text-xs leading-[1.8]"
           style={{ ...mono, color: "var(--color-ink)" }}
-        >
-          {configJson}
-        </pre>
+        />
       </div>
 
       <div
@@ -127,13 +135,16 @@ export default function McpFrame() {
           </span>
         </div>
 
-        <pre
-          className="overflow-x-auto px-5 py-5 text-xs leading-[1.8]"
-          style={{ ...mono, color: "var(--color-clean)" }}
-        >
-{`shorten_url   { "url": "https://…" }  ->  { shortUrl, cleanedUrl, expiresAt, created }
-get_api_usage {}                      ->  { month, currentUsage, monthlyLimit, totalUsage12m }`}
-        </pre>
+        <dl className="grid gap-4 px-5 py-5 text-sm [overflow-wrap:anywhere]">
+          <div>
+            <dt><code className="text-clean">get_api_usage</code> · No arguments</dt>
+            <dd className="mt-1 text-ink-soft">Returns the month, current usage, monthly limit and 12-month total.</dd>
+          </div>
+          <div>
+            <dt><code className="text-clean">shorten_url</code> · One <code>url</code> argument</dt>
+            <dd className="mt-1 text-ink-soft">Returns the short link, cleaned URL, expiry and whether the link is new.</dd>
+          </div>
+        </dl>
       </div>
     </div>
   );

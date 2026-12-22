@@ -40,6 +40,8 @@ test("parseMcpRequest rejects JSON-RPC batch arrays and malformed payloads", () 
     "hello",
     { jsonrpc: "1.0", id: 1, method: "ping" },
     { jsonrpc: "2.0", id: 1, method: "" },
+    { jsonrpc: "2.0", id: null, method: "tools/call" },
+    { jsonrpc: "2.0", id: {}, method: "tools/call" },
     { jsonrpc: "2.0", id: 1, method: "tools/call", params: ["bad"] },
   ]) {
     const parsed = parseMcpRequest(invalid);
@@ -87,6 +89,9 @@ test("handleMcpMessage handles initialize, ping, tools/list, and notifications",
   if (listRes.kind === "json") {
     const tools = (listRes.body.result as any).tools;
     assert.equal(tools.length, MCP_TOOLS.length);
+    assert.equal(tools[0].annotations.idempotentHint, false);
+    assert.equal(tools[1].annotations.readOnlyHint, true);
+    assert.equal(tools[1].annotations.idempotentHint, true);
     assert.deepEqual(
       tools.map((t: any) => t.name),
       ["shorten_url", "get_api_usage"]
@@ -149,6 +154,15 @@ test("handleMcpMessage returns HTTP 200 JSON-RPC errors for unknown methods/tool
   if (badArgs.kind === "json") {
     assert.equal(badArgs.status, 200);
     assert.equal((badArgs.body.error as any).code, -32602);
+  }
+
+  for (const name of ["shorten_url", "get_api_usage"]) {
+    const extraArgs = await handleMcpMessage({
+      jsonrpc: "2.0", id: 14, method: "tools/call",
+      params: { name, arguments: { url: "https://example.com", unexpected: true } },
+    }, fakeKeyId);
+    assert.equal(extraArgs.kind, "json");
+    assert.equal((extraArgs.body.error as { code: number }).code, -32602);
   }
 
   const missingUrl = await handleMcpMessage(

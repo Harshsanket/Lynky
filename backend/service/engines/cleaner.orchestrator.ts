@@ -315,7 +315,7 @@ export class CleanerOrchestrator {
      * - `completeProvider` removes every non-allowlisted key and ignores the
      *   provider's `rules` list;
      * - otherwise exact/prefix/regex rules remove matching keys, then referral
-     *   rules run, then raw URL rules rewrite the serialized URL;
+     *   rules run, then raw rules rewrite their target component;
      * - every provider is evaluated in original order, and the allowlist is
      *   checked before every removal path.
      */
@@ -341,16 +341,17 @@ export class CleanerOrchestrator {
         !protectAll && !allowlist.has(key) && provider.referralMarketing.matches(key)
       );
 
-      if (provider.rawRules.length > 0) {
-        let cleanedUrlString = serialize(url, fields);
-
-        for (const rawRule of provider.rawRules) {
-          cleanedUrlString = cleanedUrlString.replace(rawRule, "");
+      for (const rawRule of provider.rawRules) {
+        // Path rules such as Amazon's /ref= must never consume a fragment
+        // or a URL embedded in a retained query parameter.
+        if (rawRule.source.startsWith("\\/") || rawRule.source.startsWith("^\\/")) {
+          url.pathname = url.pathname.replace(rawRule, "");
+          continue;
         }
-
+        const cleaned = serialize(url, fields).replace(rawRule, "");
         try {
-          url = new URL(cleanedUrlString);
-          fields = queryFields(cleanedUrlString);
+          url = new URL(cleaned);
+          fields = queryFields(cleaned);
         } catch {
           throw new PublicError(MESSAGES.invalid);
         }

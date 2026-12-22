@@ -30,8 +30,17 @@ export const shortenUrlForApiKey = async (
 ) => {
   const prepared = prepareUrl(rawUrl, timings);
 
-  const reservedMonth = getUsageMonth();
-  const incremented = await incrementApiKeyUsage(apiKeyId, reservedMonth);
+  let reservedMonth = getUsageMonth();
+  let incremented = await incrementApiKeyUsage(apiKeyId, reservedMonth);
+  if (!incremented) {
+    // Another request may have advanced the key while this one was waiting.
+    // Only retry a rejected reservation, never the creation itself.
+    const now = getUsageMonth();
+    if (now > reservedMonth) {
+      reservedMonth = now;
+      incremented = await incrementApiKeyUsage(apiKeyId, reservedMonth);
+    }
+  }
 
   if (!incremented) {
     throw new ApiKeyError(

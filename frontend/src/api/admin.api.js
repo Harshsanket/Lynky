@@ -34,9 +34,10 @@ export const getAdminErrors = (signal) => request("/errors?limit=100", { signal 
 export const getAdminMetrics = (signal) => request("/metrics", { signal });
 export const getAdminDashboard = (signal) => request("/dashboard", { signal });
 
-export const refreshAdminMetrics = (csrfToken) => request("/metrics/refresh", {
+export const refreshAdminMetrics = (csrfToken, signal) => request("/metrics/refresh", {
   method: "POST",
   headers: { "X-CSRF-Token": csrfToken },
+  signal,
   timeoutMs: 30_000,
 });
 

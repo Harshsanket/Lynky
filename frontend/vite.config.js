@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer'
 import { defineConfig, loadEnv } from 'vite'
+import { pageFile, pageMetadataPlugin } from './scripts/page-html.mjs'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { TURNSTILE_SCRIPT_ID, TURNSTILE_SCRIPT_SRC } from './src/lib/turnstile.js'
@@ -36,10 +37,15 @@ export default defineConfig(({ mode }) => {
     }
   }
 
-  const siteUrl = (
-    env.VITE_SITE_URL || 'http://localhost:5173'
-  ).replace(/\/$/, '')
-  const siteOrigin = new URL(siteUrl).origin
+  function publicOrigin(value, key) {
+    const parsed = new URL(value)
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.href !== parsed.origin + '/') {
+      throw new Error(key + ' must be an HTTP(S) origin without a subpath, query, fragment, or credentials')
+    }
+    return parsed.origin
+  }
+  const shortOrigin = publicOrigin(env.VITE_SHORT_URL, 'VITE_SHORT_URL')
+  const siteOrigin = publicOrigin(env.VITE_SITE_URL || shortOrigin, 'VITE_SITE_URL')
   const apiUrl = new URL(env.VITE_API_URL, siteOrigin)
   const useLocalApiProxy = apiUrl.origin !== siteOrigin &&
     ['localhost', '127.0.0.1', '[::1]'].includes(apiUrl.hostname)
@@ -48,6 +54,10 @@ export default defineConfig(({ mode }) => {
     const url = new URL(req.url, 'http://localhost')
     const target = shortLinkTarget(url.pathname, req.method, env.VITE_TURNSTILE_REDIRECT_ENABLED.trim() === 'true')
     if (target) req.url = target === '/redirect.html' ? target + url.search : target
+    if (!development && !target && ['GET', 'HEAD'].includes(req.method) &&
+        !url.pathname.includes('.') && !/^\/(api\/v1|sysadmin\/api)(\/|$)/i.test(url.pathname)) {
+      req.url = '/' + pageFile(url.pathname) + url.search
+    }
     const code = readResolverCode(target || url.pathname)
     if (!useLocalApiProxy || !code || !['GET', 'POST'].includes(req.method) ||
         !req.headers.accept?.includes('text/html')) return next()
@@ -124,12 +134,7 @@ export default defineConfig(({ mode }) => {
           server.middlewares.use(rewriteRedirect(false))
         },
       },
-      {
-        name: 'site-url-html',
-        transformIndexHtml(html) {
-          return html.replaceAll('%SITE_URL%', siteUrl)
-        },
-      },
+      pageMetadataPlugin(siteOrigin),
     ],
   }
 })

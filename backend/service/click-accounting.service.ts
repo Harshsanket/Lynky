@@ -1,4 +1,5 @@
 import { env } from "../src/config/env.js";
+import { connectDatabase } from "../database/index.database.js";
 import { Stats } from "../models/stats.models.js";
 import { pendingGlobalKey } from "./click-keys.js";
 import { deliverCounterBatch } from "./counter-batch.service.js";
@@ -49,6 +50,8 @@ export const flushDueClicks = async (options: { force?: boolean } = {}): Promise
 
 export const recordSuccessfulRedirect = async (): Promise<void> => {
   if (await exactModeForCurrentTraffic()) {
+    // A cache hit can be this instance's first request.
+    await connectDatabase();
     await Stats.updateOne({ key: "global" }, {
       $inc: { totalRedirects: 1 },
     }, { upsert: true });

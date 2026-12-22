@@ -8,7 +8,6 @@ const linkRow = 'flex items-center justify-between gap-4 py-3 text-(--color-ink)
 export default function IPhoneShortcut() {
   return (
     <main className="mx-auto w-full max-w-210 px-6 py-12 sm:px-8 sm:py-16">
-      <title>iPhone Shortcut · Lynky</title>
       <header className="pb-10 sm:pb-14">
         <h1 className="font-(family-name:--font-display) text-4xl leading-tight sm:text-5xl">Lynky for iPhone Shortcuts</h1>
         <p className="mt-4 max-w-xl text-lg leading-relaxed text-(--color-ink-soft)">

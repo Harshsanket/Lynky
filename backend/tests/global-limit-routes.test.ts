@@ -15,7 +15,7 @@ const { MemoryCacheStore, setCacheStoreForTests } = await import("../service/red
 const { rateLimitMiddleware } = await import("../middleware/rate-limit.middleware.js");
 const { env } = await import("../src/config/env.js");
 
-const withLimiter = async (run: (get: (path: string) => Promise<Response>) => Promise<void>) => {
+const withLimiter = async (run: (request: (path: string, method?: string) => Promise<Response>) => Promise<void>) => {
   const app = express();
   app.use(rateLimitMiddleware);
   app.use((_req, res) => { res.sendStatus(200); });
@@ -24,10 +24,10 @@ const withLimiter = async (run: (get: (path: string) => Promise<Response>) => Pr
   const address = server.address();
   assert.ok(address && typeof address === "object");
   const base = `http://127.0.0.1:${address.port}`;
-  const get = (path: string) => fetch(base + path);
+  const request = (path: string, method = "GET") => fetch(base + path, { method });
 
   try {
-    await run(get);
+    await run(request);
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve());
@@ -35,30 +35,40 @@ const withLimiter = async (run: (get: (path: string) => Promise<Response>) => Pr
   }
 };
 
-test("API and MCP share both rate windows, and only Sysadmin uses the separate weighted bucket", async () => {
+test("checking usage has independent rate windows while REST creates and MCP share both windows", async () => {
   setCacheStoreForTests(new MemoryCacheStore());
-  await withLimiter(async (get) => {
-    assert.equal((await get("/api/v1/api/stats/usage")).status, 200);
-    assert.equal((await get("/api/v1/mcp")).status, 200);
-    const quarterLimit = await get("/api/v1/api/stats/usage");
+  await withLimiter(async (request) => {
+    const usage = "/api/v1/api/stats/usage";
+    assert.equal((await request(usage)).status, 200);
+    assert.equal((await request("/API/v1/api/stats/usage/", "HEAD")).status, 200);
+    const usageLimit = await request(usage);
+    assert.equal(usageLimit.status, 429);
+    assert.ok(Number(usageLimit.headers.get("retry-after")) > 0);
+    const usageHour = await request(usage);
+    assert.equal(usageHour.status, 429);
+    assert.equal(usageHour.headers.get("x-ratelimit-remaining"), "0");
+
+    assert.equal((await request("/api/v1/api/urls", "POST")).status, 200);
+    assert.equal((await request("/api/v1/mcp")).status, 200);
+    const quarterLimit = await request("/api/v1/api/urls", "POST");
     assert.equal(quarterLimit.status, 429);
     assert.equal(quarterLimit.headers.get("ratelimit-policy")?.includes("w=900"), true);
     assert.ok(Number(quarterLimit.headers.get("retry-after")) > 0);
 
-    const hourlyLimit = await get("/API/v1/MCP/");
+    const hourlyLimit = await request("/API/v1/MCP/");
     assert.equal(hourlyLimit.status, 429);
     assert.equal(hourlyLimit.headers.get("x-ratelimit-limit"), "3");
     assert.equal(hourlyLimit.headers.get("x-ratelimit-remaining"), "0");
 
-    assert.equal((await get("/sysadmin/api/session")).status, 200);
-    const dashboard = await get("/SYSADMIN/api/dashboard/");
+    assert.equal((await request("/sysadmin/api/metrics")).status, 200);
+    const dashboard = await request("/SYSADMIN/api/dashboard/");
     assert.equal(dashboard.status, 200);
     assert.equal(dashboard.headers.get("x-ratelimit-remaining"), "0");
-    assert.equal((await get("/sysadmin/api/session")).status, 429);
+    assert.equal((await request("/sysadmin/api/metrics")).status, 429);
 
     for (const path of ["/health", "/ready", "/api/v1/ping", "/api/v1/stats", "/api/v1/urls", "/api/v1/r/abc123"]) {
       for (let i = 0; i < 4; i++) {
-        const response = await get(path);
+        const response = await request(path);
         assert.equal(response.status, 200);
         assert.equal(response.headers.get("x-ratelimit-limit"), null);
       }
@@ -69,8 +79,8 @@ test("API and MCP share both rate windows, and only Sysadmin uses the separate w
 test("a weighted dashboard request cannot use a partially available hour", async () => {
   setCacheStoreForTests(new MemoryCacheStore());
   await withLimiter(async (get) => {
-    assert.equal((await get("/sysadmin/api/session")).status, 200);
-    assert.equal((await get("/sysadmin/api/session")).status, 200);
+    assert.equal((await get("/sysadmin/api/metrics")).status, 200);
+    assert.equal((await get("/sysadmin/api/metrics")).status, 200);
     assert.equal((await get("/sysadmin/api/dashboard")).status, 429);
   });
 });
@@ -86,8 +96,8 @@ test("Redis exhaustion preserves the weighted Sysadmin fallback and rejects API 
   env.SYSADMIN_EMERGENCY_RATE_LIMIT_PER_MIN = 3;
   await withLimiter(async (get) => {
     assert.equal((await get("/sysadmin/api/dashboard")).status, 200);
-    assert.equal((await get("/sysadmin/api/session")).status, 200);
-    assert.equal((await get("/sysadmin/api/session")).status, 503);
+    assert.equal((await get("/sysadmin/api/metrics")).status, 200);
+    assert.equal((await get("/sysadmin/api/metrics")).status, 503);
     assert.equal((await get("/api/v1/mcp")).status, 503);
     assert.equal((await get("/api/v1/stats")).status, 200);
   });

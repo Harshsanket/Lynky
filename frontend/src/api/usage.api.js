@@ -4,8 +4,9 @@
 
 import { api } from "./client.api";
 
-export const getApiKeyUsage = async (secretKey) => {
+export const getApiKeyUsage = async (secretKey, signal) => {
   return api("/api/stats/usage", {
+    signal,
     headers: {
       Authorization: `Bearer ${secretKey}`,
     },

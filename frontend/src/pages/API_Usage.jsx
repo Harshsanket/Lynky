@@ -8,8 +8,6 @@ import {
   sanitizeApiKey,
 } from '../lib/api-key';
 
-const POLL_INTERVAL_MS = 10000;
-
 const INVALID_KEY_MESSAGE =
   'Invalid API key. Paste the key exactly as it was issued.';
 
@@ -33,75 +31,47 @@ const API_Usage = () => {
   const [usage, setUsage] = useState(null);
   const [usageError, setUsageError] = useState('');
   const [loadingUsage, setLoadingUsage] = useState(false);
-  const pollRef = useRef(null);
+  const [retryAt, setRetryAt] = useState(null);
+  const [checkedAt, setCheckedAt] = useState(null);
+  const pending = useRef(null);
 
-  // Once usage is showing, keep it fresh in the background every 10s.
-  // A simple in-flight guard prevents overlapping requests on slow networks.
+  useEffect(() => () => pending.current?.abort(), []);
+
+  // Only re-enable the button. Expiring a cooldown never sends a request.
   useEffect(() => {
-    if (!usage || !secretKey) return;
-
-    let cancelled = false;
-    let inFlight = false;
-
-    pollRef.current = setInterval(async () => {
-      // Do not spend requests while the tab is in the background.
-      if (cancelled || inFlight || document.hidden) return;
-
-      inFlight = true;
-
-      try {
-        const data = await getApiKeyUsage(secretKey);
-        const nextUsage = data?.data;
-
-        if (!cancelled) {
-          if (nextUsage) {
-            setUsage(nextUsage);
-            setUsageError('');
-          } else {
-            setUsageError('Unable to load usage stats.');
-          }
-        }
-      } catch (error) {
-        // Keep the last known numbers on transient failures, but drop the
-        // session when the key is no longer accepted.
-        if (
-          !cancelled &&
-          (error?.status === 401 || error?.status === 403)
-        ) {
-          setSecretKey('');
-          setUsage(null);
-          setUsageError(
-            error?.data?.message || 'This API key is no longer valid.',
-          );
-        }
-      } finally {
-        inFlight = false;
-      }
-    }, POLL_INTERVAL_MS);
-
-    return () => {
-      cancelled = true;
-      clearInterval(pollRef.current);
+    if (!retryAt) return;
+    let timer;
+    const schedule = () => {
+      const remaining = retryAt - Date.now();
+      // A monthly quota can outlast the browser's maximum timer delay.
+      timer = setTimeout(() => {
+        if (retryAt > Date.now()) return schedule();
+        setRetryAt(null);
+        setUsageError('');
+      }, Math.min(remaining, 2_147_483_647));
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [Boolean(usage), secretKey]);
+    schedule();
+    return () => clearTimeout(timer);
+  }, [retryAt]);
 
   const handleViewUsage = async () => {
     const key = secretKey.trim();
 
-    if (!key || loadingUsage) return;
+    if (!key || pending.current || retryAt) return;
 
     if (!isValidApiKey(key)) {
       setUsageError(INVALID_KEY_MESSAGE);
       return;
     }
 
+    const controller = new AbortController();
+    pending.current = controller;
     setLoadingUsage(true);
-    setUsage(null);
     setUsageError('');
 
     try {
-      const data = await getApiKeyUsage(key);
+      const data = await getApiKeyUsage(key, controller.signal);
+      if (controller.signal.aborted) return;
       const nextUsage = data?.data;
 
       if (!nextUsage) {
@@ -110,18 +80,30 @@ const API_Usage = () => {
       }
 
       setUsage(nextUsage);
-      setUsageError('');
+      setCheckedAt(new Date());
     } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error?.status === 401 || error?.status === 403) {
+        setSecretKey('');
+        setUsage(null);
+      }
+      if (error?.retryAfter) {
+        const until = /^\d+$/.test(error.retryAfter)
+          ? Date.now() + Number(error.retryAfter) * 1000
+          : Date.parse(error.retryAfter);
+        if (Number.isFinite(until) && until > Date.now()) setRetryAt(until);
+      }
       setUsageError(
         error?.data?.message || 'Unable to load usage stats.',
       );
     } finally {
-      setLoadingUsage(false);
+      pending.current = null;
+      if (!controller.signal.aborted) setLoadingUsage(false);
     }
   };
 
   const handleExit = () => {
-    clearInterval(pollRef.current);
+    pending.current?.abort();
     setSecretKey('');
     setUsage(null);
     setUsageError('');
@@ -155,7 +137,7 @@ const API_Usage = () => {
             style={{ fontFamily: 'var(--font-body)', color: 'var(--color-ink-soft)' }}
           >
             {usage
-              ? 'Here\u2019s where your quota stands, refreshing on its own every few seconds. Keep your secret key to yourself \u2014 anyone who has it can spend it.'
+              ? 'Select Refresh usage to check your latest totals. Keep your secret key to yourself. Anyone who has it can spend your quota.'
               : 'Paste your secret key below and we\u2019ll show you exactly how much of your monthly quota is left. It stays in this tab\u2019s memory only, so a refresh clears it.'}
           </p>
         </div>
@@ -179,16 +161,14 @@ const API_Usage = () => {
             </span>
 
             {usage && (
-              <span
-                className="flex items-center gap-1.5 text-[10px] uppercase tracking-widest"
-                style={{ fontFamily: 'var(--font-mono)', color: 'var(--color-clean)' }}
+              <button
+                type="button"
+                onClick={handleViewUsage}
+                disabled={loadingUsage || Boolean(retryAt)}
+                className="rounded-md border border-border px-3 py-1.5 text-xs hover:text-clean disabled:opacity-50"
               >
-                <span
-                  className="h-1.5 w-1.5 rounded-full"
-                  style={{ backgroundColor: 'var(--color-clean)' }}
-                />
-                updates every 10s
-              </span>
+                {loadingUsage ? 'Refreshing…' : 'Refresh usage'}
+              </button>
             )}
           </div>
 
@@ -222,12 +202,12 @@ const API_Usage = () => {
                 <button
                   type="button"
                   onClick={handleViewUsage}
-                  disabled={loadingUsage || !secretKey.trim()}
+                  disabled={loadingUsage || Boolean(retryAt) || !secretKey.trim()}
                   className="flex h-8 shrink-0 items-center rounded-md px-4 text-xs font-medium disabled:cursor-not-allowed"
                   style={{
                     backgroundColor: 'var(--color-ink)',
                     color: 'var(--color-bg-alt)',
-                    opacity: loadingUsage || !secretKey.trim() ? 0.5 : 1,
+                    opacity: loadingUsage || retryAt || !secretKey.trim() ? 0.5 : 1,
                   }}
                 >
                   {loadingUsage ? 'Loading…' : 'View usage'}
@@ -235,7 +215,7 @@ const API_Usage = () => {
               </div>
             )}
 
-            {usageError && (
+            {(usageError || retryAt) && (
               <p
                 id="usage-error"
                 role="alert"
@@ -243,6 +223,7 @@ const API_Usage = () => {
                 style={{ fontFamily: 'var(--font-body)', color: 'var(--color-dirty)' }}
               >
                 {usageError}
+                {retryAt && ` Try again after ${new Date(retryAt).toLocaleString()}.`}
               </p>
             )}
 
@@ -307,6 +288,7 @@ const API_Usage = () => {
                   style={{ fontFamily: 'var(--font-body)', color: 'var(--color-ink-soft)' }}
                 >
                   {usage.month ?? 'Current month'} · resets at the end of every month
+                  {checkedAt && ` · Checked ${checkedAt.toLocaleString()}`}
                 </p>
               </div>
             )}

@@ -5,29 +5,52 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import proxyRequest from '../../middleware.js';
+import { pageFile, pageHtml, pageMetadataPlugin } from '../../scripts/page-html.mjs';
+import { publicPaths } from './page-metadata.js';
 
 const projectDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '../..',
 );
 
-test('Vercel rewrites SPA deep links to index.html', () => {
-  const configPath = path.join(projectDir, 'vercel.json');
-  const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+test('public pages have matching HTML, canonical URLs, previews and sitemap entries', () => {
+  const origin = 'https://lynky.test';
+  const template = fs.readFileSync(path.join(projectDir, 'index.html'), 'utf8');
+  const { rewrites } = JSON.parse(fs.readFileSync(path.join(projectDir, 'vercel.json'), 'utf8'));
+  const index = { source: template };
+  const assets = new Map([['index.html', index]]);
+  const plugin = pageMetadataPlugin(origin);
+  plugin.generateBundle.handler.call({
+    emitFile: asset => assets.set(asset.fileName, asset),
+  }, {}, { 'index.html': index });
 
-  assert.ok(Array.isArray(config.rewrites));
-
-  const catchAll = config.rewrites.find(
-    (rewrite) =>
-      rewrite.destination === '/index.html' &&
-      (rewrite.source === '/(.*)' ||
-        rewrite.source === '/:path*'),
-  );
-
-  assert.ok(
-    catchAll,
-    'expected a catch-all rewrite to /index.html for /blog, /api, /about, and /api/usage',
-  );
+  const titles = new Set();
+  for (const route of publicPaths) {
+    const file = pageFile(route);
+    const url = origin + route;
+    const html = assets.get(file).source;
+    const rewrite = rewrites.find(rule => rule.destination === '/' + file);
+    assert.ok(rewrite);
+    assert.match(route, new RegExp('^' + rewrite.source + '$'));
+    assert.equal(html.match(/rel="canonical"/g)?.length, 1);
+    assert.ok(html.includes('rel="canonical" href="' + url + '"'));
+    assert.ok(html.includes('property="og:url" content="' + url + '"'));
+    assert.ok(html.includes('name="twitter:description"'));
+    const structured = JSON.parse(html.match(/<script type="application\/ld\+json"[^>]*>(.*?)<\/script>/)[1]);
+    assert.equal(structured.url, url);
+    assert.ok(assets.get('sitemap.xml').source.includes('<loc>' + url + '</loc>'));
+    titles.add(html.match(/<title[^>]*>(.*?)<\/title>/)[1]);
+  }
+  assert.equal(titles.size, publicPaths.length);
+  assert.ok(assets.get('robots.txt').source.includes(origin + '/sitemap.xml'));
+  assert.equal(rewrites.at(-1).destination, '/pages/private.html');
+  assert.match(assets.get('pages/private.html').source, /noindex/);
+  for (const route of ['/sysadmin', '/api/usage', '/not-found']) {
+    const html = pageHtml(template, route, origin);
+    assert.match(html, /noindex/);
+    assert.doesNotMatch(html, /rel="canonical"|application\/ld\+json/);
+    assert.ok(!assets.get('sitemap.xml').source.includes('<loc>' + origin + route + '</loc>'));
+  }
 });
 
 test('the frontend proxy replaces client-supplied internal headers', async (t) => {
@@ -143,7 +166,8 @@ test('static Vercel rules match the shared short-link router', async () => {
   const { codePattern, shortLinkRewrites, shortLinkTarget } = await import('./redirect-path.js');
   const { config } = await import('../../middleware.js');
   const { rewrites } = JSON.parse(fs.readFileSync(path.join(projectDir, 'vercel.json')));
-  assert.deepEqual(rewrites.slice(-3, -1), shortLinkRewrites(), 'Run node scripts/sync-routes.mjs');
+  const home = rewrites.findIndex(rule => rule.source === '/');
+  assert.deepEqual(rewrites.slice(home + 1, -1), shortLinkRewrites(), 'Run node scripts/sync-routes.mjs');
   assert.ok(config.matcher.includes('/:code(' + codePattern + ')'));
   assert.equal(shortLinkTarget('/SysAdmin/', 'GET', false), null);
   assert.equal(shortLinkTarget('/Ab7/', 'HEAD', false), '/api/v1/r/Ab7');

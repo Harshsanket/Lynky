@@ -13,8 +13,32 @@
       "destination": "https://short-lynky-hs.vercel.app/sysadmin/api/:path*"
     },
     {
-      "source": "/([Aa][Pp][Ii]|[Aa][Bb][Oo][Uu][Tt]|[Bb][Ll][Oo][Gg]|[Mm][Cc][Pp]|[Ss][Yy][Ss][Aa][Dd][Mm][Ii][Nn]|[Hh][Ee][Aa][Ll][Tt][Hh]|[Rr][Ee][Aa][Dd][Yy]|[Pp][Ii][Nn][Gg]|[Ss][Tt][Aa][Tt][Ss]|[Ss][Tt][Aa][Tt][Uu][Ss])(/?)",
+      "source": "/",
       "destination": "/index.html"
+    },
+    {
+      "source": "/([Aa][Pp][Ii])(/?)",
+      "destination": "/pages/api.html"
+    },
+    {
+      "source": "/([Aa][Bb][Oo][Uu][Tt])(/?)",
+      "destination": "/pages/about.html"
+    },
+    {
+      "source": "/([Bb][Ll][Oo][Gg])(/?)",
+      "destination": "/pages/blog.html"
+    },
+    {
+      "source": "/([Mm][Cc][Pp])(/?)",
+      "destination": "/pages/mcp.html"
+    },
+    {
+      "source": "/([Ii][Pp][Hh][Oo][Nn][Ee]-[Ss][Hh][Oo][Rr][Tt][Cc][Uu][Tt])(/?)",
+      "destination": "/pages/iphone-shortcut.html"
+    },
+    {
+      "source": "/([Ss][Yy][Ss][Aa][Dd][Mm][Ii][Nn]|[Hh][Ee][Aa][Ll][Tt][Hh]|[Rr][Ee][Aa][Dd][Yy]|[Pp][Ii][Nn][Gg]|[Ss][Tt][Aa][Tt][Ss]|[Ss][Tt][Aa][Tt][Uu][Ss])(/?)",
+      "destination": "/pages/private.html"
     },
     {
       "source": "/([0-9A-Za-z]{1,64})(/?)",
@@ -22,7 +46,7 @@
     },
     {
       "source": "/(.*)",
-      "destination": "/index.html"
+      "destination": "/pages/private.html"
     }
   ]
 }

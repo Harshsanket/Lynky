@@ -1,6 +1,8 @@
 import { BrowserRouter, Routes, Route, useLocation } from "react-router";
 import { Analytics } from "@vercel/analytics/react";
-import { lazy } from "react";
+import { lazy, useLayoutEffect } from "react";
+import { pageTags } from "./lib/page-metadata";
+import { SHORT_URL } from "./lib/config";
 import Layout from "./pages/Layout";
 import { readRedirectCode } from "./lib/redirect-path.js";
 
@@ -17,6 +19,26 @@ const MCP = lazy(() => import("./pages/MCP"));
 const Redirect = lazy(() => import("./pages/Redirect"));
 const TempMetrics = import.meta.env.DEV ? lazy(() => import("./pages/TempMetrics")) : NotFound;
 
+// The first response already contains these tags for crawlers and link
+// previews. Replace only the page-specific tags on client navigation.
+function PageMetadata() {
+  const { pathname } = useLocation();
+  useLayoutEffect(() => {
+    const tags = pageTags(pathname, import.meta.env.VITE_SITE_URL || SHORT_URL);
+    const fragment = document.createDocumentFragment();
+    for (const [tag, attributes, content] of tags) {
+      const node = document.createElement(tag);
+      node.setAttribute("data-page-meta", "");
+      for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+      if (content !== undefined) node.textContent = content;
+      fragment.append(node);
+    }
+    document.head.querySelectorAll("[data-page-meta]").forEach((node) => node.remove());
+    document.head.append(fragment);
+  }, [pathname]);
+  return null;
+}
+
 function RedirectRoute() {
   const code = readRedirectCode(useLocation().pathname);
   return code ? <Redirect code={code} /> : <Layout />;
@@ -28,6 +50,7 @@ function RedirectRoute() {
 function App() {
   return (
     <BrowserRouter>
+      <PageMetadata />
       <Routes>
         <Route element={<Layout />}>
           <Route path="/" element={<Home />} />

@@ -16,6 +16,26 @@ const { isValidCode } = await import(
   "../service/shortcode-validator.service.js"
 );
 
+test("YouTube provider rules cover both hostnames and retain timestamps", () => {
+  for (const host of ["www.youtube.com", "youtu.be"]) {
+    assert.equal(
+      cleanUrl(`https://${host}/video?kw=ad&pp=tracking&t=12`),
+      `https://${host}/video?t=12`
+    );
+  }
+});
+
+test("Amazon referral removal is confined to the path", () => {
+  assert.equal(
+    cleanUrl("https://www.amazon.com/dp/B123/ref=abc#customerReviews"),
+    "https://www.amazon.com/dp/B123#customerReviews"
+  );
+  assert.equal(
+    cleanUrl("https://www.amazon.com/dp/B123/ref=abc?keep=/ref=literal#section/ref=tab"),
+    "https://www.amazon.com/dp/B123?keep=/ref=literal#section/ref=tab"
+  );
+});
+
 test("unwraps known tracking redirectors", () => {
   assert.equal(
     cleanUrl("https://www.google.com/url?q=https://example.com/a"),

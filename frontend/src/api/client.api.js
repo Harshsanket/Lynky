@@ -10,10 +10,11 @@ const REQUEST_TIMEOUT_MS = 15_000;
 
 /** Error raised for non-2xx responses, carrying status and response body. */
 export class ApiError extends Error {
-  constructor(status, data) {
+  constructor(status, data, retryAfter = null) {
     super(data?.message || `API error: ${status}`);
     this.status = status;
     this.data = data;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -78,7 +79,7 @@ const request = async (baseUrl, endpoint, options = {}) => {
         window.dispatchEvent(new CustomEvent("lynky:api-error"));
       }
 
-      throw new ApiError(response.status, data);
+      throw new ApiError(response.status, data, response.headers.get("Retry-After"));
     }
 
     return data;

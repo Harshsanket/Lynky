@@ -1,7 +1,6 @@
-const siteRoutes = new Set([
-  'api', 'about', 'blog', 'mcp', 'sysadmin',
-  'health', 'ready', 'ping', 'stats', 'status',
-]);
+const publicRoutes = ['api', 'about', 'blog', 'mcp', 'iphone-shortcut'];
+const reservedRoutes = ['sysadmin', 'health', 'ready', 'ping', 'stats', 'status'];
+const siteRoutes = new Set([...publicRoutes, ...reservedRoutes]);
 
 export function readRedirectCode(pathname) {
   let path;
@@ -28,10 +27,13 @@ export function shortLinkTarget(pathname, method, verify) {
 }
 
 export function shortLinkRewrites() {
-  const reserved = [...siteRoutes].map(name =>
-    name.replace(/[a-z]/g, c => '[' + c.toUpperCase() + c + ']')).join('|');
+  const insensitive = name => name.replace(/[a-z]/g, c => '[' + c.toUpperCase() + c + ']');
   return [
-    { source: '/(' + reserved + ')(/?)', destination: '/index.html' },
+    ...publicRoutes.map(name => ({
+      source: '/(' + insensitive(name) + ')(/?)',
+      destination: '/pages/' + name + '.html',
+    })),
+    { source: '/(' + reservedRoutes.map(insensitive).join('|') + ')(/?)', destination: '/pages/private.html' },
     { source: '/(' + codePattern + ')(/?)', destination: '/redirect.html' },
   ];
 }

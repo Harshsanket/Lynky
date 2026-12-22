@@ -16,6 +16,7 @@ import { scheduleRuntimeSample } from "./telemetry.service.js";
 import { env } from "../src/config/env.js";
 import { enqueueMetricEvent } from "./metric-stream.service.js";
 import { isMetricsPaused } from "./redis-quota.service.js";
+import { reserveTrafficQuota } from "./traffic-quota.service.js";
 import { getRolledUpStatsSnapshot, markMetricsIncomplete } from "./stats.service.js";
 import { logWarn } from "./logger.js";
 import { runInBackground } from "../src/utils/background.js";
@@ -377,12 +378,21 @@ export const recordRequestMetrics = async (
   }
   // Legacy mode drains earlier buckets on later traffic, even when the
   // current response contributes no metrics of its own.
-  if (!hasMetrics) return flushLegacyMetrics();
+  if (!hasMetrics) {
+    if (res.locals.sessionTraffic) return;
+    return flushLegacyMetrics();
+  }
 
   const recordedAt = Date.now();
   const epoch = minuteEpoch(new Date(recordedAt));
   try {
     if (env.METRICS_MODE === "stream") {
+      // Session checks use MongoDB. Only a reportable failure needs a Redis
+      // reservation, and a full metrics budget must never block sign-out.
+      if (res.locals.sessionTraffic && env.TRAFFIC_LIMITS.sysadmin.monthlyRedisCommands) {
+        const quota = await reserveTrafficQuota("sysadmin", env.TRAFFIC_LIMITS.sysadmin, 0, 1);
+        if (quota.retryAt) return recordErrorLog(res, route);
+      }
       await enqueueMetricEvent({
         epoch,
         recordedAt,
@@ -487,7 +497,6 @@ export const getDashboardMetrics = async () => {
   ]);
   return {
     monthlyMetrics, stats, telemetry, database, queue,
-    awaitingFirstSample: env.isProduction && telemetry.length === 0,
     mode: env.METRICS_MODE, paused: isMetricsPaused(),
     cache: Object.fromEntries(CACHE_METRIC_FIELDS.map(field => [field, totals[0]?.[field] ?? 0])) as Record<typeof CACHE_METRIC_FIELDS[number], number>,
     shortCodeExhausted: totals[0]?.shortCodeExhausted ?? 0,

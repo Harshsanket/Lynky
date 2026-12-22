@@ -68,6 +68,8 @@ run("exact mode writes Mongo immediately without a pending bucket", async () => 
     { codeHash: hashCode(code) }, { $set: { visitCount: 8, lastVisitedAt: new Date(0) } }
   );
   const beforeRedirect = await Link.collection.findOne({ codeHash: hashCode(code) });
+  // Model a cached redirect on an instance with no open Mongo connection.
+  await mongoose.disconnect();
   await recordSuccessfulRedirect();
 
   const link = await Link.collection.findOne({

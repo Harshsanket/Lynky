@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import type mongoose from "mongoose";
-import { ApiKeyError, findAndRolloverApiKey } from "../service/api-key.service.js";
+import { ApiKeyError, findActiveApiKey } from "../service/api-key.service.js";
 import { extractBearerSecret } from "../src/utils/http.js";
 import { logError } from "../service/logger.js";
 import { markRequestMetric, setMetricErrorCode } from "../service/metrics.service.js";
@@ -21,7 +21,7 @@ export const apiKeyAuthMiddleware = async (req: Request, res: Response, next: Ne
       throw new ApiKeyError("Missing API secret. Provide it in the Authorization header.", 401);
     }
 
-    const key = await findAndRolloverApiKey(secret);
+    const key = await findActiveApiKey(secret);
     req.apiKey = { id: key._id };
     next();
   } catch (error) {

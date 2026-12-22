@@ -161,7 +161,10 @@ test('Sysadmin enrolls a passkey, rotates sessions, and recovers once with the P
   await expectSignIn(primary.page);
   const dashboardRequests = [];
   primary.page.on('request', (request) => {
-    if (new URL(request.url()).pathname.startsWith('/sysadmin/api/metrics')) dashboardRequests.push(request.method());
+    const { pathname } = new URL(request.url());
+    if (request.method() !== 'OPTIONS' && /^\/sysadmin\/api\/(dashboard|metrics)/.test(pathname)) {
+      dashboardRequests.push(`${request.method()} ${pathname}`);
+    }
   });
   await primary.page.evaluate(() => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
@@ -185,6 +188,8 @@ test('Sysadmin enrolls a passkey, rotates sessions, and recovers once with the P
   const refreshUrl = `${base}/sysadmin/api/metrics/refresh`;
   const refreshButton = primary.page.getByRole('button', { name: 'Refresh metrics now' });
   await refreshButton.waitFor();
+  const initialReads = ['GET /sysadmin/api/dashboard', 'POST /sysadmin/api/metrics/providers'];
+  assert.deepEqual([...dashboardRequests].sort(), initialReads);
   assert.equal(await primary.page.getByRole('timer').textContent(), '0:05');
   assert.equal((await primary.context.request.post(refreshUrl, { headers: { origin } })).status(), 403);
   await flushBackgroundTasksForTests();
@@ -197,10 +202,14 @@ test('Sysadmin enrolls a passkey, rotates sessions, and recovers once with the P
   assert.ok(refreshData.drained > 0);
   assert.ok(refreshData.metrics.stats.metricsRolledUpAt);
   await primary.page.getByRole('status').filter({ hasText: 'Metrics refreshed.' }).waitFor();
-  const hourlyRead = primary.page.waitForResponse((res) => res.url() === `${base}/sysadmin/api/metrics` && res.request().method() === 'GET');
   await primary.page.clock.setFixedTime(new Date(hour + 61_000));
-  assert.equal((await hourlyRead).status(), 200);
-  assert.equal(await primary.page.getByRole('timer').textContent(), '58:59');
+  await primary.page.getByRole('timer').filter({ hasText: '58:59' }).waitFor();
+  const sessionCheck = primary.page.waitForResponse((res) => res.url().endsWith(statusUrl) && res.request().method() === 'GET');
+  await primary.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  assert.equal((await sessionCheck).status(), 200);
+  assert.deepEqual([...dashboardRequests].sort(), [
+    ...initialReads, 'POST /sysadmin/api/metrics/providers', 'POST /sysadmin/api/metrics/refresh',
+  ]);
   const monthly = primary.page.getByRole('region', { name: 'Link, error, and runtime metrics' });
   await monthly.getByRole('button', { name: 'Older month' }).click();
   await monthly.getByText(`${olderMonthName} · UTC`).waitFor();

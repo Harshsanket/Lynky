@@ -161,22 +161,71 @@ type ApiKeyProjectionInput = {
   createdAt?: Date | null;
 };
 
-const toProjection = (key: ApiKeyProjectionInput): ApiKeyProjection => {
-  const total12m = (key.usageHistory ?? []).reduce(
-    (sum, entry) => sum + (entry.count ?? 0),
-    0
-  );
+// UTC month strings sort chronologically. Start on day one so subtracting
+// months never rolls a date like March 31 into the following month.
+const oldestUsageMonth = (month: string): string => {
+  const start = new Date(month + "-01T00:00:00Z");
+  start.setUTCMonth(start.getUTCMonth() - MAX_USAGE_HISTORY_MONTHS + 1);
+  return getUsageMonth(start);
+};
 
+const buildUsageResponse = (key: Pick<ApiKeyProjectionInput, "usageMonth" | "monthlyUsageCount" | "usageHistory">) => {
+  const month = getUsageMonth();
+  const oldest = oldestUsageMonth(month);
+  const currentUsage = key.usageMonth === month ? key.monthlyUsageCount : 0;
+  const previous = new Map<string, number>();
+  for (const entry of key.usageHistory ?? []) {
+    if (entry.month >= oldest && entry.month < month) previous.set(entry.month, entry.count);
+  }
+  return {
+    month,
+    currentUsage,
+    monthlyLimit: MONTHLY_LINK_LIMIT,
+    totalUsage12m: [...previous.values()].reduce((sum, count) => sum + count, currentUsage),
+  };
+};
+
+// Run after setting the new counter in the same atomic update. Filtering
+// the live history preserves refunds that raced with a rollover.
+const updateUsageHistory = (month: string) => ({
+  $set: {
+    usageHistory: {
+      $slice: [
+        {
+          $concatArrays: [
+            {
+              $filter: {
+                input: { $ifNull: ["$usageHistory", []] },
+                as: "entry",
+                cond: {
+                  $and: [
+                    { $gte: ["$$entry.month", oldestUsageMonth(month)] },
+                    { $lt: ["$$entry.month", month] },
+                  ],
+                },
+              },
+            },
+            [{ month, count: "$monthlyUsageCount" }],
+          ],
+        },
+        -MAX_USAGE_HISTORY_MONTHS,
+      ],
+    },
+  },
+});
+
+const toProjection = (key: ApiKeyProjectionInput): ApiKeyProjection => {
+  const usage = buildUsageResponse(key);
   return {
     id: String(key._id),
     label: key.label ?? "",
     keyPrefix: key.keyPrefix ?? "",
     status: key.status,
     usage: {
-      month: key.usageMonth,
-      current: key.monthlyUsageCount,
-      limit: MONTHLY_LINK_LIMIT,
-      total12m,
+      month: usage.month,
+      current: usage.currentUsage,
+      limit: usage.monthlyLimit,
+      total12m: usage.totalUsage12m,
     },
     lastUsedAt: key.lastUsedAt ?? null,
     createdAt: key.createdAt ?? null,
@@ -203,32 +252,10 @@ export const resetApiKeyUsage = async (
   const currentMonth = getUsageMonth();
 
   const result = await ApiKey.updateOne(
-    { _id: keyId },
+    { _id: keyId, usageMonth: { $lte: currentMonth } },
     [
-      {
-        $set: {
-          monthlyUsageCount: 0,
-          usageHistory: {
-            $slice: [
-              {
-                $concatArrays: [
-                  {
-                    $filter: {
-                      input: { $ifNull: ["$usageHistory", []] },
-                      as: "entry",
-                      cond: {
-                        $ne: ["$$entry.month", currentMonth],
-                      },
-                    },
-                  },
-                  [{ month: currentMonth, count: 0 }],
-                ],
-              },
-              -MAX_USAGE_HISTORY_MONTHS,
-            ],
-          },
-        },
-      },
+      { $set: { usageMonth: currentMonth, monthlyUsageCount: 0 } },
+      updateUsageHistory(currentMonth),
     ],
     { updatePipeline: true, ...(session ? { session } : {}) }
   );
@@ -286,41 +313,9 @@ export const deleteApiKey = async (
     : null;
 };
 
-const trimUsageHistory = (
-  history: { month: string; count: number }[],
-  currentMonth: string
-) => {
-  const seen = new Set<string>();
-
-  const merged = history.reduceRight<
-    { month: string; count: number }[]
-  >((acc, entry) => {
-    if (seen.has(entry.month)) {
-      return acc;
-    }
-
-    seen.add(entry.month);
-
-    acc.unshift(entry);
-
-    return acc;
-  }, []);
-
-  if (
-    merged.length === 0 ||
-    merged[merged.length - 1]?.month !== currentMonth
-  ) {
-    merged.push({ month: currentMonth, count: 0 });
-  }
-
-  while (merged.length > MAX_USAGE_HISTORY_MONTHS) {
-    merged.shift();
-  }
-
-  return merged;
-};
-
-export const findAndRolloverApiKey = async (
+// Authentication is read-only. Usage reads project inactive keys into this
+// month, and the first reservation or reset advances the stored month.
+export const findActiveApiKey = async (
   secret: string
 ) => {
   if (!isValidApiSecret(secret)) {
@@ -329,7 +324,7 @@ export const findAndRolloverApiKey = async (
 
   const key = await ApiKey.findOne({
     keyHash: hashApiSecret(secret),
-  });
+  }).select("_id status").lean();
 
   if (!key) {
     throw new ApiKeyError("Invalid API secret.", 401);
@@ -342,34 +337,6 @@ export const findAndRolloverApiKey = async (
     );
   }
 
-  const currentMonth = getUsageMonth();
-
-  if (key.usageMonth !== currentMonth) {
-    await ApiKey.updateOne(
-      {
-        _id: key._id,
-        usageMonth: key.usageMonth,
-      },
-      {
-        $set: {
-          usageMonth: currentMonth,
-          monthlyUsageCount: 0,
-          usageHistory: trimUsageHistory(
-            key.usageHistory ?? [],
-            currentMonth
-          ),
-        },
-      }
-    );
-
-    key.usageMonth = currentMonth;
-    key.monthlyUsageCount = 0;
-    key.usageHistory = trimUsageHistory(
-      key.usageHistory ?? [],
-      currentMonth
-    );
-  }
-
   return key;
 };
 
@@ -378,82 +345,32 @@ export const incrementApiKeyUsage = async (
   currentMonth = getUsageMonth()
 ): Promise<boolean> => {
 
-  // One atomic update handles both the normal increment and a month rollover,
-  // so a request that crosses the month boundary cannot carry last month's
-  // count into the new month's history.
-  const isNewMonth = {
-    $ne: ["$usageMonth", currentMonth],
-  };
-
-  const nextCount = {
-    $cond: [
-      isNewMonth,
-      1,
-      {
-        $add: [
-          { $ifNull: ["$monthlyUsageCount", 0] },
-          1,
-        ],
-      },
-    ],
-  };
-
+  // A delayed request for an earlier UTC month must never reset a newer
+  // counter. The predicate also enforces the quota on concurrent increments.
   const result = await ApiKey.updateOne(
     {
       _id: keyId,
       status: "active",
       $or: [
-        {
-          usageMonth: currentMonth,
-          monthlyUsageCount: {
-            $lt: MONTHLY_LINK_LIMIT,
-          },
-        },
-        { usageMonth: { $ne: currentMonth } },
+        { usageMonth: currentMonth, monthlyUsageCount: { $lt: MONTHLY_LINK_LIMIT } },
+        { usageMonth: { $lt: currentMonth } },
       ],
     },
     [
       {
         $set: {
-          monthlyUsageCount: nextCount,
+          monthlyUsageCount: {
+            $cond: [
+              { $lt: ["$usageMonth", currentMonth] },
+              1,
+              { $add: [{ $ifNull: ["$monthlyUsageCount", 0] }, 1] },
+            ],
+          },
           usageMonth: currentMonth,
           lastUsedAt: new Date(),
-          usageHistory: {
-            $let: {
-              vars: {
-                rest: {
-                  $filter: {
-                    input: {
-                      $ifNull: ["$usageHistory", []],
-                    },
-                    as: "entry",
-                    cond: {
-                      $ne: ["$$entry.month", currentMonth],
-                    },
-                  },
-                },
-                nextCount,
-              },
-              in: {
-                $slice: [
-                  {
-                    $concatArrays: [
-                      "$$rest",
-                      [
-                        {
-                          month: currentMonth,
-                          count: "$$nextCount",
-                        },
-                      ],
-                    ],
-                  },
-                  -MAX_USAGE_HISTORY_MONTHS,
-                ],
-              },
-            },
-          },
         },
       },
+      updateUsageHistory(currentMonth),
     ],
     { updatePipeline: true }
   );
@@ -533,41 +450,13 @@ export const decrementApiKeyUsage = async (
   return result.modifiedCount > 0;
 };
 
-interface UsageKey {
-  monthlyUsageCount: number;
-  usageMonth: string;
-  usageHistory: { month: string; count: number }[];
-}
-
-const buildUsageResponse = (key: UsageKey) => {
-  const usageHistory = trimUsageHistory(
-    key.usageHistory ?? [],
-    key.usageMonth
-  );
-
-  const totalUsage12m = usageHistory.reduce(
-    (sum, entry) => sum + (entry.count ?? 0),
-    0
-  );
-
-  return {
-    month: key.usageMonth,
-    currentUsage: key.monthlyUsageCount,
-    monthlyLimit: MONTHLY_LINK_LIMIT,
-    totalUsage12m,
-  };
-};
-
-/**
- * Usage response for a key already resolved by the auth middleware.
- *
- * Avoids re-hashing the secret and repeating the month-rollover write on the
- * read-only usage endpoint.
- */
+/** Read the live counters for the key authenticated by REST or MCP. */
 export const getApiKeyUsageById = async (
   keyId: mongoose.Types.ObjectId
 ) => {
-  const key = await ApiKey.findById(keyId);
+  const key = await ApiKey.findById(keyId)
+    .select("status usageMonth monthlyUsageCount usageHistory")
+    .lean();
 
   if (!key) {
     throw new ApiKeyError("Invalid API secret.", 401);

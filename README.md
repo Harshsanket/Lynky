@@ -8,8 +8,8 @@ Lynky cleans known tracking parameters from a URL before it is shared, shortens 
 ## What's new
 
 - Short links open on a standalone page with optional Turnstile verification. Vercel Runtime Cache serves hot and missing links, and public status and stats can use the CDN.
-- REST, iPhone Shortcuts, and MCP share API rate limits and a monthly usage budget. Sysadmin has separate limits and uses passkeys with recovery codes.
-- Request and click metrics share a Redis stream with hourly MongoDB rollups. Sysadmin shows provider usage, the next refresh time, and an on-demand refresh.
+- REST, iPhone Shortcuts, and MCP share shortening limits and a monthly usage budget. API usage checks have separate short-term limits. Sysadmin uses passkeys with recovery codes.
+- Request and click metrics share a Redis stream with hourly MongoDB rollups. Sysadmin shows the next server rollup and lets you refresh metrics and provider usage on demand.
 - The engineering blog keeps the Mumbai production timings and records the 100,000-link Docker run, quota behavior, and recovery findings.
 
 ## Requirements
@@ -60,7 +60,7 @@ Backend values mirror `backend/.env.example`; frontend values mirror `frontend/.
 | Variable | Example | Meaning |
 |---|---|---|
 | `MONGODB_URI` | `mongodb://127.0.0.1:27017/lynky_example` | MongoDB connection string (required) |
-| `PUBLIC_URL` | `http://localhost:5173` | Frontend base URL for generated short links; http(s), no query/fragment/credentials, subpath allowed |
+| `PUBLIC_URL` | `http://localhost:5173` | Public HTTP(S) origin for short links at `/{code}`. Subpaths, credentials, queries and fragments are rejected |
 | `ENCRYPTION_KEY` | Generate with `openssl rand -base64 32` | Destination encryption and HMAC key material, at least 32 characters |
 | `EXPIRATION_DAYS` | `3` | Link lifetime in days |
 | `PORT` | `5001` | Backend listen port |
@@ -79,10 +79,10 @@ Backend values mirror `backend/.env.example`; frontend values mirror `frontend/.
 ### Limits, caching, and clicks
 | Variable | Example | Meaning |
 |---|---|---|
-| `API_RATE_LIMIT_PER_15_MIN` | `60` | Shared per-IP limits for external REST, Shortcuts, and MCP |
-| `API_RATE_LIMIT_PER_HOUR` | `200` | Shared API request units per UTC hour across all IPs |
-| `SYSADMIN_RATE_LIMIT_PER_15_MIN` | `30` | Shared Sysadmin units per 15-minute window |
-| `SYSADMIN_RATE_LIMIT_PER_HOUR` | `60` | Shared Sysadmin units per UTC hour |
+| `API_RATE_LIMIT_PER_15_MIN` | `60` | Per IP, applied separately to usage reads and to all other REST and MCP requests combined |
+| `API_RATE_LIMIT_PER_HOUR` | `200` | Per UTC hour across all IPs, with the same separate counters |
+| `SYSADMIN_RATE_LIMIT_PER_15_MIN` | `30` | Shared Sysadmin units per 15-minute window, excluding session checks, activity and logout |
+| `SYSADMIN_RATE_LIMIT_PER_HOUR` | `60` | Shared Sysadmin units per UTC hour, with the same exclusions |
 | `SYSADMIN_EMERGENCY_RATE_LIMIT_PER_MIN` | `15` | Per-instance Sysadmin allowance during a Redis outage |
 | `REDIRECT_EMERGENCY_RATE_LIMIT_PER_MIN` | `30` | Per-instance degraded cold-lookup ceiling, also capped at 12/min |
 | `API_REDIS_COMMAND_LIMIT_PER_MONTH` | `149272` | External API and MCP share one UTC-month Redis reservation budget |
@@ -123,9 +123,9 @@ API keys are managed from the dashboard:
 | Variable | Example | Meaning |
 |---|---|---|
 | `VITE_API_URL` | `http://localhost:5001/api/v1` | Backend API base including `/api/v1` |
-| `VITE_SITE_URL` | `http://localhost:5173` | Public site origin for canonical/Open Graph metadata |
+| `VITE_SITE_URL` | `http://localhost:5173` | Public site origin for canonical URLs, social previews and the sitemap. Metadata defaults to `VITE_SHORT_URL` |
 | `VITE_MCP_SETUP_URL` | `/mcp.json` on `VITE_SITE_URL` | MCP setup reference link |
-| `VITE_SHORT_URL` | `http://localhost:5173` | Short-link origin used in documentation examples |
+| `VITE_SHORT_URL` | `http://localhost:5173` | Required short-link origin for documentation examples. Match `PUBLIC_URL` |
 | `VITE_API_KEY_LENGTH` | `45` | Must match backend `API_KEY_LENGTH` |
 | `VITE_MAX_URL_LENGTH` | `640` | Must match backend `MAX_URL_LENGTH` |
 
@@ -149,7 +149,7 @@ The cleaned URL is what gets deduplicated and stored. The original input is not 
 ### Algorithms
 
 - Static sets are compiled into a minimal perfect hash (MPHF) with 64-bit verification and exact collision checks.
-- Provider matching uses a host-hint prefilter, host-suffix walks, and the original provider regex as the final authority.
+- The compiler indexes each literal hostname alternative, including `youtube.com` and `youtu.be`. The original provider regex verifies candidates. Path rules such as Amazon’s `/ref=` removal leave query values and fragments intact.
 - Tracker rules compile into exact sets, prefix arrays, key regexes, and value-conditioned pair patterns; excluded-host sets skip generic groups on listed hosts.
 - Dedupe uses keyed HMAC-SHA-256 (`urlHash`); redirect lookup uses keyed HMAC-SHA-256 (`codeHash`).
 - When a destination is shortened again, Lynky uses `urlHash` and `codeSalt` to recover the issued code and checks it against the stored `codeHash`. This preserves published links after cache loss or a change to the configured code length.
@@ -172,7 +172,7 @@ Repeated destinations reuse their `urlHash`. Code collisions retry within `MAX_C
 
 Older records can lack a recovery salt. If the record contains the original code, Lynky reuses it. If only the hash remains, shortening the destination again assigns a replacement code. Concurrent requests receive the same replacement.
 
-REST and MCP shortening reserve one slot from the API key’s monthly allowance. If creation fails, Lynky refunds the original UTC month, including when the request finishes after month-end.
+REST and MCP shortening reserve one slot from the API key’s monthly allowance. If creation fails, Lynky refunds the original UTC month, including when the request finishes after month-end. Reservations and resets can advance the stored usage month, and a delayed reservation cannot move it backwards. REST, MCP and Sysadmin report the current UTC month and the previous 11 calendar months. Inactive months count as zero. Reading usage leaves the counters untouched.
 
 ### URL validation
 
@@ -188,6 +188,8 @@ Dataset families are standardized under `backend/config/trackers/`, `backend/con
 
 The frontend routes `/api/v1/:path*` and `/sysadmin/api/:path*` to `BACKEND_ORIGIN` through `frontend/middleware.js`. Set `VITE_API_URL=/api/v1` and the same `INTERNAL_PROXY_SECRET` on both projects. Browser, iPhone Shortcut, and MCP client calls use the frontend hostname. Direct backend calls return `403` except for `/health` and `/ready`, which are available to operational probes. The backend returns `503` for application requests when the production proxy secret is missing. Set `VITE_SITE_URL` to the public site origin and `VITE_SHORT_URL` to the public short-link origin before building.
 
+The frontend build gives `/`, `/about`, `/blog`, `/api`, `/mcp` and `/iphone-shortcut` separate HTML metadata and includes these URLs in `sitemap.xml`. The generated `robots.txt` points to that sitemap. Vercel serves each page’s title, description, canonical URL, social previews and structured data on the first request. React updates the same tags during navigation. Sysadmin, API usage, redirects and unknown pages use `noindex` HTML. Keep `PUBLIC_URL`, `VITE_SITE_URL` and `VITE_SHORT_URL` at the origin root.
+
 The production web form requires a matching `INTERNAL_PROXY_SECRET` on both Vercel projects and submits through the origin configured by `FRONTEND_URL`. API keys belong on `/api/v1/api/urls` and `/api/v1/mcp`.
 
 Set each Turnstile flag explicitly to `true` or `false` in local and deployed environments. Match the frontend and backend values for each flow. Missing or invalid flags stop the frontend build or backend startup.
@@ -201,6 +203,57 @@ Set each Turnstile flag explicitly to `true` or `false` in local and deployed en
 For a rollout with verification on for homepage shortening and Sysadmin recovery and off for redirects, set both homepage flags to `true`, both redirect flags to `false`, and both Sysadmin flags to `true`. Add these values to the matching Vercel projects and environments before deploying this release. Deploy the backend first, then rebuild and deploy the frontend so Vite embeds the new values.
 
 A disabled flow skips widget loading, token submission and server verification. Sysadmin recovery still requires the backup code and passkey enrollment. When homepage or Sysadmin verification is enabled, configure their shared widget using `VITE_TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`. For redirects, configure a separate Managed widget for the `PUBLIC_URL` hostname using `VITE_TURNSTILE_REDIRECT_SITE_KEY` and `TURNSTILE_REDIRECT_SECRET_KEY`. The enabled resolver checks the token's hostname, action and short code.
+
+### HTTPS endpoints
+
+The production defaults in [CI](.github/workflows/ci.yml) are [Lynky](https://lynky-hs.vercel.app) for client traffic and [the backend](https://short-lynky-hs.vercel.app/health) for operational probes and signed jobs. Use the frontend hostname for REST, Shortcuts and MCP. Send the issued API key in the `Authorization: Bearer <key>` header only on the authenticated endpoints below.
+
+| Method | Frontend URL | Purpose |
+| --- | --- | --- |
+| GET, HEAD | `https://lynky-hs.vercel.app/{code}` | Open a short link |
+| POST | `https://lynky-hs.vercel.app/api/v1/urls` | Shorten from the web form, with Turnstile when enabled |
+| POST | `https://lynky-hs.vercel.app/api/v1/r/{code}` | Resolve a short link. GET and HEAD also work when redirect verification is off |
+| POST | `https://lynky-hs.vercel.app/api/v1/api/urls` | Shorten via REST or Shortcuts with an API key |
+| GET | `https://lynky-hs.vercel.app/api/v1/api/stats/usage` | Read usage with an API key |
+| POST | `https://lynky-hs.vercel.app/api/v1/mcp` | Use Streamable HTTP with an API key. See the [setup guide](https://lynky-hs.vercel.app/mcp) and [MCP reference](https://lynky-hs.vercel.app/mcp.json) |
+| GET, POST | [https://lynky-hs.vercel.app/api/v1/status](https://lynky-hs.vercel.app/api/v1/status) | Public service status and key format |
+| GET | [https://lynky-hs.vercel.app/api/v1/stats](https://lynky-hs.vercel.app/api/v1/stats) | Public link and redirect totals |
+| GET, POST | `https://lynky-hs.vercel.app/api/v1/ping` | Compatibility ping |
+| GET | `https://lynky-hs.vercel.app/api/v1/health`, `https://lynky-hs.vercel.app/api/v1/ready` | Proxied liveness and readiness |
+
+#### Sysadmin
+
+The [Sysadmin page](https://lynky-hs.vercel.app/sysadmin) uses `https://lynky-hs.vercel.app/sysadmin/api` as its base URL. Protected requests use the session cookie. Dashboard writes also require the frontend origin and CSRF token.
+
+| Method | Path relative to the Sysadmin base | Purpose |
+| --- | --- | --- |
+| GET | `/auth/status` | Check enrollment state |
+| POST | `/auth/setup`, `/auth/recovery` | Start setup or recovery |
+| POST | `/auth/{flow}/options`, `/auth/{flow}/verify` | Passkey steps for `enroll`, `activate` or `passkey` |
+| GET | `/session`, `/dashboard` | Validate the session or load metrics and API keys |
+| POST | `/session/activity`, `/logout` | Register user activity or sign out |
+| GET | `/metrics`, `/metrics/monthly?month=YYYY-MM`, `/errors?limit=100` | Read stored metrics, monthly history or recent errors |
+| POST | `/metrics/refresh`, `/metrics/providers` | Drain queued metrics or check provider usage |
+| GET, POST | `/api-keys` | List or issue keys |
+| POST | `/api-keys/{id}/reset-usage`, `/api-keys/{id}/disable`, `/api-keys/{id}/enable` | Manage an issued key |
+| DELETE | `/api-keys/{id}` | Delete a key |
+
+#### Operations and outbound HTTPS calls
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| GET | [Backend health](https://short-lynky-hs.vercel.app/health), [backend readiness](https://short-lynky-hs.vercel.app/ready) | Direct deployment probes |
+| GET | [Frontend build flags](https://lynky-hs.vercel.app/lynky-config.json) | Compare Turnstile settings during release verification |
+| POST | `https://short-lynky-hs.vercel.app/internal/metrics/drain` | Signed QStash deliveries to the backend |
+| POST | `https://qstash.upstash.io/v2/publish/{destination}` | Publish a continuation job to the configured drain URL when queued work remains and `QSTASH_TOKEN` is set |
+| GET | `https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit` | Load the Turnstile widget on enabled flows |
+| POST | `https://challenges.cloudflare.com/turnstile/v0/siteverify` | Verify Turnstile tokens on the backend |
+| POST | `UPSTASH_REDIS_REST_URL` | Run Redis commands against the configured HTTPS database endpoint |
+| GET | `https://api.upstash.com/v2/redis/stats/{databaseId}` | Read Redis usage and check command headroom |
+| GET | `https://api.upstash.com/v2/qstash/stats/{userId}?period=1d` | Read daily QStash usage |
+| GET | `https://api.vercel.com/v1/billing/charges` | Read configured Vercel usage meters |
+
+The [tracker](backend/config/trackers/sources.json) and [blocklist](backend/config/blocklists/sources.json) manifests list the upstream sources used during dataset refreshes.
 
 ### Redirect caching and scheduled metrics
 
@@ -278,10 +331,11 @@ replace the separate keep-warm ping. With all three values set, `METRICS_MODE` d
 counter keys as well as stream entries. When deploying the drain worker separately, update it before the request handlers so it can process batches containing only link totals. Leave the schedule running through
 rollout and rollback until queued work has cleared. Sysadmin shows the last
 completed stream rollup and flags months with interrupted metrics.
-The dashboard shows a countdown to the hourly run and reloads the stored
-metrics one minute after the scheduled time while visible. **Refresh metrics
-now** drains queued stream entries immediately and reloads the stored metrics.
-The manual refresh shares the worker lock and respects the Redis quota guard.
+The signed-in dashboard loads metrics and provider usage once when it first
+becomes visible. The countdown tracks the server rollup. Neither the hourly
+run nor returning to the tab reloads the page data. **Refresh metrics now**
+checks provider usage and loads the latest metrics. With stream rollups
+enabled, it first drains queued entries under the worker lock and Redis quota guard.
 
 Set the backend secret `QSTASH_TOKEN` to enable automatic continuation jobs.
 A worker reads up to four groups of 96 batches, checking a 12-second budget
@@ -326,8 +380,17 @@ The reserve defaults to 10% of the confirmed limit. Operators can also set
 `METRICS_MODE=paused` to preserve Redis capacity for rate limiting. That pauses
 new metrics while keeping already queued stream entries.
 
-Production requires both short-window settings for each scope. Enable the
-scoped monthly budgets with stream or paused metrics. API calls
+Production requires both short-window settings for each scope. The API usage
+page reads on demand and respects `Retry-After`. Usage reads have their own
+hourly and per-IP counters and share the monthly Redis budget with REST
+shortening and MCP.
+
+Session checks, activity updates and sign-out use independent MongoDB limits
+of 60, 90 and 15 requests per IP per 15-minute window, respectively.
+Routine session traffic uses no Redis commands. In stream mode, recording
+a session failure can use one command from the Sysadmin monthly budget.
+
+Enable the scoped monthly budgets with stream or paused metrics. API calls
 reserve nine commands to cover the maximum limiter, telemetry, and cache
 invalidation attempts. Sysadmin reserves two commands for an ordinary request
 and returns one when a routine success skips telemetry. Stream dashboard and metrics reads reserve three commands. A manual drain reserves
@@ -366,7 +429,7 @@ those totals.
 
 ### Provider usage in Sysadmin
 
-Provider usage loads when the signed-in Sysadmin dashboard opens or returns to view. It checks again about every 15 minutes while the page is visible. The backend reuses saved data if it checked that provider in the last 15 minutes. Keep provider credentials in the backend project's server-side environment settings.
+Provider usage loads when the signed-in dashboard opens and when you select **Refresh metrics now**. The backend reuses saved data if it checked that provider in the last 15 minutes. Keep provider credentials in the backend project's server-side environment settings.
 
 | Provider | Backend configuration |
 |---|---|
@@ -408,7 +471,9 @@ the server with the environment variable name.
 codex mcp add lynky --url https://lynky-hs.vercel.app/api/v1/mcp --bearer-token-env-var LYNKY_API_KEY
 ```
 
-- Connect and list tools to verify setup. `get_api_usage` reads quota without consuming it. `shorten_url` counts against the monthly link quota.
+- Connect and list tools to verify setup. Call `get_api_usage` with empty arguments to read the quota without spending a shortening slot. MCP requests still count toward the shared request limits.
+- Each successful `shorten_url` call spends a slot and can renew expiry, even when the short link already exists. The tool advertises `idempotentHint: false`. Check for an existing result before retrying a timeout.
+- Use a string or integer request ID. Omit the ID for notifications. Both tools reject unrecognized arguments. See `/mcp.json` for the connection sequence, example messages and returned fields.
 - Streamable HTTP supports `2025-11-25`, `2025-06-18`, and `2025-03-26`. Send the negotiated `MCP-Protocol-Version` header after initialization. The endpoint also accepts the historical `2024-11-05` version value from existing JSON clients.
 - `GET /api/v1/mcp` and `DELETE /api/v1/mcp` return `405`. The endpoint uses stateless JSON responses and rejects JSON-RPC batch arrays with `400`.
 
@@ -443,6 +508,22 @@ The local Docker run created 100,000 unique short codes in 70.6 seconds with no 
 Before releasing, verify the frontend proxy, the web and recovery Turnstile flows, passkey enrollment, the signed hourly QStash delivery, and live provider meters in a preview. Keep the encryption key stable during the upgrade and test the deployment against a MongoDB replica set.
 
 The fault tests exposed two release risks. MongoDB write failures can make web creation return `500`. The readiness probe now checks an acknowledged write. The resident rollup worker can fail after MongoDB reconnects, and a single batch can run past its loop budget. Confirm durable writes and a successful rollup after recovery before routing traffic back.
+
+### Release checks
+
+Run `npm run build` in `frontend` to build the application pages and the standalone redirect document. Gzip budgets are 110 KiB for the SPA and 7 KiB for the redirect page, including HTML and directly linked local JS, preloads and CSS. Each JS or CSS file has a 190 KiB limit and the combined limit is 385 KiB. External Turnstile downloads are outside these budgets. Edit reserved paths in `frontend/src/lib/redirect-path.js`, then run `node scripts/sync-routes.mjs` from `frontend`. Unit tests check the static Vercel matcher and rewrite order.
+
+The CI workflow checks the production origins after successful production deployment events. Run the workflow manually to repeat the checks. Set repository variables `LYNKY_FRONTEND_URL` and `LYNKY_BACKEND_URL` to override the Lynky defaults. To check another pair from the repository root with Node 24, run
+
+```sh
+LYNKY_FRONTEND_URL=https://lynky-hs.vercel.app \
+LYNKY_BACKEND_URL=https://short-lynky-hs.vercel.app \
+node frontend/scripts/check-deployment.mjs
+```
+
+The check requests public liveness, direct and proxied readiness, public status, the sysadmin HTML shell and the frontend build's `/lynky-config.json`. It compares compiled artifact versions and the three public Turnstile switches. It uses no login credentials or short links. Cache degradation raises a warning. Routing, readiness and configuration failures fail CI after three attempts spaced 30 seconds apart. Both deployments must include the new configuration fields.
+
+Dependabot checks both npm projects and GitHub Actions weekly. Minor and patch npm updates are grouped per project. Major updates stay separate for review.
 
 ## Troubleshooting
 
@@ -485,7 +566,7 @@ Lynky derives separate HMAC keys from `ENCRYPTION_KEY` for URL dedupe, short-cod
 
 Hot redirect cache entries expire on a fixed TTL. A successful resolution increments the global `totalRedirects` counter. Hybrid mode batches these increments in Redis. Link documents receive no visit updates. Request metrics coalesce before rolling up. MongoDB Atlas or a local replica set is required for transactional rollup writes. Temporary diagnostics are available only in development.
 
-Sysadmin uses one WebAuthn passkey and one active, opaque MongoDB-backed session. User actions extend the 15-minute idle window up to a 2-hour absolute cap. Dashboard polling does not extend it. A new sign-in replaces the prior session immediately. Production cookies are host-only, `Secure`, `HttpOnly`, and `SameSite=Strict`. Writes require the canonical frontend origin and CSRF protection. Account and challenge data use application-layer encryption, and production MongoDB connections use TLS when Sysadmin is configured.
+Sysadmin uses one WebAuthn passkey and one active, opaque MongoDB-backed session. User actions extend the 15-minute idle window up to a 2-hour absolute cap. The visible tab validates the session after 60 seconds without a validation and on tab return. These checks leave the idle deadline unchanged. A new sign-in replaces the prior session immediately. Production cookies are host-only, `Secure`, `HttpOnly`, and `SameSite=Strict`. Writes require the canonical frontend origin and CSRF protection. Account and challenge data use application-layer encryption, and production MongoDB connections use TLS when Sysadmin is configured.
 
 Production errors are masked: known public validation/policy messages pass through, while internal errors collapse to the generic copy. Logs redact URLs to origins and never include raw URLs, query strings, headers, API keys, ciphertext, or secrets. Config artifacts fail closed when corrupt; blocklist screening is create-time only, so redirects remain stable when lists change.
 
@@ -522,19 +603,3 @@ GPT 6.3 Astra by OpenAI and Gemini 4 Neon by Google were used during development
 ---
 
 a **Harsh Sanket** production
-
-## Release checks
-
-Run `npm run build` in `frontend` to check both documents. Gzip budgets are 110 KiB for the SPA and 7 KiB for the redirect page, including HTML and directly linked local JS, preloads and CSS. Each JS or CSS file has a 190 KiB limit and the combined limit is 385 KiB. External Turnstile downloads are outside these budgets. Edit reserved paths in `frontend/src/lib/redirect-path.js`, then run `node scripts/sync-routes.mjs` from `frontend`. Unit tests check the static Vercel matcher and rewrite order.
-
-The CI workflow checks the production origins after successful production deployment events. Run the workflow manually to repeat the checks. Set repository variables `LYNKY_FRONTEND_URL` and `LYNKY_BACKEND_URL` to override the Lynky defaults. To check another pair from the repository root with Node 24, run
-
-```sh
-LYNKY_FRONTEND_URL=https://lynky-hs.vercel.app \
-LYNKY_BACKEND_URL=https://short-lynky-hs.vercel.app \
-node frontend/scripts/check-deployment.mjs
-```
-
-The check requests public liveness, direct and proxied readiness, public status, the sysadmin HTML shell and the frontend build's `/lynky-config.json`. It compares compiled artifact versions and the three public Turnstile switches. It uses no login credentials or short links. Cache degradation raises a warning. Routing, readiness and configuration failures fail CI after three attempts spaced 30 seconds apart. Both deployments must include the new configuration fields.
-
-Dependabot checks both npm projects and GitHub Actions weekly. Minor and patch npm updates are grouped per project. Major updates stay separate for review.

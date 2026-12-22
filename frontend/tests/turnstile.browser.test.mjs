@@ -56,6 +56,40 @@ async function viteOrigin(t, {
   throw new Error('Vite did not start');
 }
 
+test('API usage refreshes only on demand and waits out Retry-After without retrying', async (t) => {
+  const origin = await viteOrigin(t);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.clock.install();
+  let reads = 0;
+  await page.route('**/api/v1/api/stats/usage', (route) => {
+    reads++;
+    if (reads === 2) {
+      return route.fulfill({ status: 429, headers: { 'Retry-After': '60' }, json: { message: 'Too many requests.' } });
+    }
+    return route.fulfill({ json: { success: true, data: { currentUsage: 40 + reads, monthlyLimit: 100 } } });
+  });
+  await page.goto(`${origin}/api/usage`);
+  const key = page.getByLabel('API key', { exact: true });
+  await key.fill('x'.repeat(Number(await key.getAttribute('maxlength'))));
+  await page.getByRole('button', { name: 'View usage' }).click();
+  const refresh = page.getByRole('button', { name: 'Refresh usage' });
+  await refresh.waitFor();
+  await page.clock.fastForward(65_000);
+  assert.equal(reads, 1);
+  await refresh.click();
+  await page.getByRole('alert').filter({ hasText: 'Try again after' }).waitFor();
+  assert.equal(await refresh.isDisabled(), true);
+  assert.equal(await page.getByText('41', { exact: true }).isVisible(), true);
+  await page.clock.fastForward(61_000);
+  await page.getByRole('alert').filter({ hasText: 'Try again after' }).waitFor({ state: 'hidden' });
+  assert.equal(reads, 2);
+  await refresh.click();
+  await page.getByText('43', { exact: true }).waitFor();
+  assert.equal(reads, 3);
+});
+
 test('Turnstile failure and expiry can be retried with the original URL', async (t) => {
   const origin = await viteOrigin(t);
   const browser = await chromium.launch();

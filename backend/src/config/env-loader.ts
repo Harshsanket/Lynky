@@ -305,34 +305,23 @@ export const loadEnv = (
     );
   }
 
-  /*
-   * Public base URL used to build short links. Allow a subpath deployment
-   * (`https://example.com/lynky`) but reject query strings, fragments and
-   * credentials, which would produce malformed short links.
-   */
+  // Short links are served at /{code} by both the frontend and the proxy.
   let PUBLIC_URL: string;
 
   try {
     const parsed = new URL(source.PUBLIC_URL?.trim() ?? "");
 
     if (
-      (parsed.protocol !== "http:" &&
-        parsed.protocol !== "https:") ||
-      parsed.search ||
-      parsed.hash ||
-      parsed.username ||
-      parsed.password
+      !["http:", "https:"].includes(parsed.protocol) ||
+      parsed.href !== parsed.origin + "/"
     ) {
-      throw new Error("invalid public URL");
+      throw new Error("invalid public origin");
     }
 
-    PUBLIC_URL = `${parsed.origin}${parsed.pathname}`.replace(
-      /\/$/,
-      ""
-    );
+    PUBLIC_URL = parsed.origin;
   } catch {
     throw new Error(
-      "PUBLIC_URL must be a valid http(s) URL without a query, fragment, or credentials"
+      "PUBLIC_URL must be a valid http(s) origin without a subpath, query, fragment, or credentials"
     );
   }
 

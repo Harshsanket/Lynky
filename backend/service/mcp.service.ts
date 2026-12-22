@@ -21,7 +21,7 @@ export const MCP_TOOLS = [
   {
     name: "shorten_url",
     description:
-      "Clean tracking parameters from an HTTP(S) URL, validate it against Lynky's safety and blocklist rules, and create a shortened Lynky URL. Counts as 1 link against the API token's monthly quota.",
+      "Clean and shorten a public HTTP(S) URL. Each successful call uses one monthly slot, including reuse of an existing link. Repeating a call can extend the link's expiry.",
     inputSchema: {
       type: "object",
       properties: {
@@ -36,14 +36,14 @@ export const MCP_TOOLS = [
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
-      idempotentHint: true,
+      idempotentHint: false,
       openWorldHint: true,
     },
   },
   {
     name: "get_api_usage",
     description:
-      "Read the current monthly link quota, usage count, and 12-month totals for the authenticated Lynky API token without consuming quota.",
+      "Check the key's UTC monthly quota, current usage and 12-month total without spending a shortening slot. Use this to verify setup.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -58,7 +58,7 @@ export const MCP_TOOLS = [
   },
 ] as const;
 
-export type JsonRpcId = string | number | null;
+export type JsonRpcId = string | number;
 
 export interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -84,7 +84,7 @@ const rpcResult = (id: JsonRpcId, result: unknown) => ({
 });
 
 const rpcError = (
-  id: JsonRpcId,
+  id: JsonRpcId | null,
   code: number,
   message: string
 ) => ({
@@ -136,14 +136,11 @@ export const parseMcpRequest = (
   }
 
   const candidate = raw as Record<string, unknown>;
-  const id =
-    candidate.id === undefined
-      ? undefined
-      : typeof candidate.id === "string" ||
-          typeof candidate.id === "number" ||
-          candidate.id === null
-        ? candidate.id
-        : null;
+  const id = candidate.id;
+  if (id !== undefined && typeof id !== "string" &&
+      !(typeof id === "number" && Number.isInteger(id))) {
+    return { ok: false, status: 400, body: rpcError(null, -32600, "Invalid request ID") };
+  }
 
   if (
     candidate.jsonrpc !== "2.0" ||
@@ -256,6 +253,18 @@ export const handleMcpMessage = async (
         };
       }
       const args = (rawArgs as Record<string, unknown> | undefined) ?? {};
+
+      // Reject arguments outside the published schema before reserving quota.
+      if ((toolName === "get_api_usage" && Object.keys(args).length > 0) ||
+          (toolName === "shorten_url" && Object.keys(args).some((key) => key !== "url"))) {
+        return {
+          kind: "json",
+          status: 200,
+          body: rpcError(id, -32602, toolName === "get_api_usage"
+            ? "get_api_usage takes no arguments."
+            : "shorten_url accepts only the url argument."),
+        };
+      }
 
       if (toolName === "get_api_usage") {
         try {

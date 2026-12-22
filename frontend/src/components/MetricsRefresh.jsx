@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 
 const HOUR_MS = 60 * 60_000;
-const DELIVERY_GRACE_MS = 60_000;
 const nextHour = (time) => (Math.floor(time / HOUR_MS) + 1) * HOUR_MS;
 
-export default function MetricsRefresh({ hourly, onRefresh, onScheduledRefresh, onExpired }) {
+export default function MetricsRefresh({ hourly, onRefresh, onExpired }) {
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -14,16 +13,9 @@ export default function MetricsRefresh({ hourly, onRefresh, onScheduledRefresh, 
   useEffect(() => {
     if (!hourly) return;
 
-    let due = nextHour(Date.now() - DELIVERY_GRACE_MS) + DELIVERY_GRACE_MS;
+    // The clock describes the server's job. Only the button loads a snapshot.
     const tick = () => {
-      if (document.visibilityState !== "visible") return;
-      const time = Date.now();
-      setNow(time);
-
-      if (time >= due) {
-        due = nextHour(time - DELIVERY_GRACE_MS) + DELIVERY_GRACE_MS;
-        if (!refreshing.current) onScheduledRefresh();
-      }
+      if (document.visibilityState === "visible") setNow(Date.now());
     };
 
     const timer = setInterval(tick, 1_000);
@@ -32,7 +24,7 @@ export default function MetricsRefresh({ hourly, onRefresh, onScheduledRefresh, 
       clearInterval(timer);
       document.removeEventListener("visibilitychange", tick);
     };
-  }, [hourly, onScheduledRefresh]);
+  }, [hourly]);
 
   const refresh = async () => {
     if (refreshing.current) return;
@@ -41,8 +33,11 @@ export default function MetricsRefresh({ hourly, onRefresh, onScheduledRefresh, 
     setMessage("");
     setError("");
     try {
-      const { drained, mayHaveMore, continuationScheduled } = await onRefresh();
-      if (!drained) setMessage("Metrics are up to date. The queue was empty.");
+      const result = await onRefresh();
+      if (!result) return;
+      const { drained, mayHaveMore, continuationScheduled } = result;
+      if (drained === undefined) setMessage("Loaded the latest stored metrics.");
+      else if (!drained) setMessage("Metrics are up to date. The queue was empty.");
       else if (continuationScheduled) setMessage("Metrics refreshed. Another batch is scheduled.");
       else if (mayHaveMore) setMessage("Metrics refreshed. More batches may be queued.");
       else setMessage("Metrics refreshed.");
@@ -63,7 +58,7 @@ export default function MetricsRefresh({ hourly, onRefresh, onScheduledRefresh, 
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
       <button
         type="button"
-        disabled={busy || !hourly}
+        disabled={busy}
         onClick={refresh}
         className="border border-border bg-white px-3 py-2 text-sm hover:text-clean disabled:opacity-60"
       >
@@ -71,14 +66,14 @@ export default function MetricsRefresh({ hourly, onRefresh, onScheduledRefresh, 
       </button>
       {hourly ? (
         <p className="text-sm text-ink-soft">
-          Next scheduled refresh at{" "}
+          Next server rollup at{" "}
           <time dateTime={new Date(next).toISOString()}>
             {new Date(next).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}
           </time>
           {" · "}<span role="timer" className="font-mono">{countdown}</span>
         </p>
       ) : (
-        <p className="text-sm text-ink-soft">Hourly metrics refresh is disabled.</p>
+        <p className="text-sm text-ink-soft">Hourly server rollups are disabled.</p>
       )}
       {message && <p role="status" className="w-full text-sm text-ink-soft">{message}</p>}
       {error && <p role="alert" className="w-full text-sm text-dirty">{error}</p>}

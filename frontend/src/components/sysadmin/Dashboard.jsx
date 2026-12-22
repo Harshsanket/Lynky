@@ -3,6 +3,7 @@ import {
   getAdminApiKeys,
   getAdminDashboard,
   getAdminMetrics,
+  getAdminProviderUsage,
   refreshAdminMetrics,
 } from "../../api/admin.api";
 import MonthlyMetrics from "../MonthlyMetrics";
@@ -17,33 +18,48 @@ import TrafficOverview from "./TrafficOverview";
 import { sectionClass, formatWhen } from "./display";
 
 export default function Dashboard({ session, onExpired, onLogout }) {
+  const { csrfToken } = session;
   const [metrics, setMetrics] = useState(null);
+  const [readings, setReadings] = useState(null);
+  const [providerError, setProviderError] = useState("");
+  const [checkedAt, setCheckedAt] = useState(null);
   const [apiKeys, setApiKeys] = useState([]);
   const [keysError, setKeysError] = useState("");
   const [error, setError] = useState("");
   const metricsRequest = useRef(null);
-  const loadMetrics = useCallback(async (includeKeys = false) => {
+  const loadDashboard = useCallback(async (mode = "open") => {
     metricsRequest.current?.abort();
     const controller = new AbortController();
     metricsRequest.current = controller;
-    try {
-      const { data } = await (includeKeys ? getAdminDashboard : getAdminMetrics)(controller.signal);
-      if (controller.signal.aborted) return;
-      if (includeKeys) {
-        if (data.metrics) setMetrics(data.metrics);
-        setError(data.metrics ? "" : "Metrics are unavailable.");
-        if (data.keys) setApiKeys(data.keys);
-        setKeysError(data.keys ? "" : "Unable to load API keys.");
-      } else {
-        setMetrics(data);
-        setError("");
-      }
-    } catch (failure) {
-      if (!controller.signal.aborted) throw failure;
-    } finally {
-      if (metricsRequest.current === controller) metricsRequest.current = null;
+    const { signal } = controller;
+
+    const providers = getAdminProviderUsage(csrfToken, signal).then(({ data }) => {
+      if (signal.aborted) return;
+      setReadings(data);
+      setProviderError("");
+    }).catch((failure) => {
+      if (signal.aborted) return;
+      if (failure.status === 401) onExpired();
+      else setProviderError("Unable to load provider usage.");
+    });
+
+    const { data } = await (mode === "open" ? getAdminDashboard(signal)
+      : mode === "drain" ? refreshAdminMetrics(csrfToken, signal)
+      : getAdminMetrics(signal));
+    if (signal.aborted) return;
+    if (mode === "open") {
+      if (data.keys) setApiKeys(data.keys);
+      setKeysError(data.keys ? "" : "Unable to load API keys.");
     }
-  }, []);
+    const snapshot = mode === "read" ? data : data.metrics;
+    if (snapshot) {
+      setMetrics(snapshot);
+      setCheckedAt(new Date());
+    }
+    setError(snapshot ? "" : "Metrics are unavailable.");
+    await providers;
+    return data;
+  }, [csrfToken, onExpired]);
 
   const loadKeys = useCallback(async () => {
     const { data } = await getAdminApiKeys();
@@ -56,24 +72,8 @@ export default function Dashboard({ session, onExpired, onLogout }) {
     else setError(failure.message);
   }, [onExpired]);
 
-  // Allow a cold instance to finish its first background write without
-  // making every dashboard read wait for a sample.
-  const awaitingFirstSample = metrics?.awaitingFirstSample;
-  useEffect(() => {
-    if (!awaitingFirstSample) return;
-    const timer = setTimeout(() => {
-      if (!metricsRequest.current && document.visibilityState === "visible") {
-        void loadMetrics().catch(handleDashboardError);
-      }
-    }, 1500);
-    return () => clearTimeout(timer);
-  }, [awaitingFirstSample, handleDashboardError, loadMetrics]);
-
-  const loadDashboard = useCallback(async () => {
-    if (document.visibilityState !== "visible") return;
-    await loadMetrics(true);
-  }, [loadMetrics]);
-
+  // Defer a hidden tab's first load. Session checks and later tab changes
+  // never reload the dashboard. The microtask skips StrictMode's first mount.
   useEffect(() => {
     let active = true;
     const loadWhenVisible = () => {
@@ -94,18 +94,6 @@ export default function Dashboard({ session, onExpired, onLogout }) {
     };
   }, [handleDashboardError, loadDashboard]);
 
-  const refreshScheduledMetrics = useCallback(() => {
-    void loadMetrics().catch(handleDashboardError);
-  }, [handleDashboardError, loadMetrics]);
-
-  const flushMetrics = async () => {
-    metricsRequest.current?.abort();
-    const { data } = await refreshAdminMetrics(session.csrfToken);
-    setMetrics(data.metrics);
-    setError("");
-    return data;
-  };
-
   return (
     <SysadminPage
       title="Sysadmin dashboard"
@@ -122,7 +110,17 @@ export default function Dashboard({ session, onExpired, onLogout }) {
         Sign out
       </button>}
     >
-      <ProviderUsage csrfToken={session.csrfToken} onExpired={onExpired} />
+      {metrics && (
+        <div className="grid gap-2">
+          <MetricsRefresh
+            hourly={metrics.hourlyRefresh}
+            onRefresh={() => loadDashboard(metrics.mode === "stream" ? "drain" : "read")}
+            onExpired={onExpired}
+          />
+          <p className="text-xs text-ink-soft">Metrics checked {formatWhen(checkedAt)} · Refresh manually for updates.</p>
+        </div>
+      )}
+      <ProviderUsage readings={readings} error={providerError} />
 
       {error ? (
         <div className="flex items-center gap-3 text-sm text-dirty">
@@ -149,14 +147,6 @@ export default function Dashboard({ session, onExpired, onLogout }) {
         onExpired={onExpired}
       />
 
-      {metrics && (
-        <MetricsRefresh
-          hourly={metrics.hourlyRefresh}
-          onRefresh={flushMetrics}
-          onScheduledRefresh={refreshScheduledMetrics}
-          onExpired={onExpired}
-        />
-      )}
       <MonthlyMetrics current={metrics?.monthlyMetrics} onExpired={onExpired} />
 
       <TrafficOverview metrics={metrics} />
