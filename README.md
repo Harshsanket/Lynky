@@ -204,57 +204,6 @@ For a rollout with verification on for homepage shortening and Sysadmin recovery
 
 A disabled flow skips widget loading, token submission and server verification. Sysadmin recovery still requires the backup code and passkey enrollment. When homepage or Sysadmin verification is enabled, configure their shared widget using `VITE_TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`. For redirects, configure a separate Managed widget for the `PUBLIC_URL` hostname using `VITE_TURNSTILE_REDIRECT_SITE_KEY` and `TURNSTILE_REDIRECT_SECRET_KEY`. The enabled resolver checks the token's hostname, action and short code.
 
-### HTTPS endpoints
-
-The production defaults in [CI](.github/workflows/ci.yml) are [Lynky](https://lynky-hs.vercel.app) for client traffic and [the backend](https://short-lynky-hs.vercel.app/health) for operational probes and signed jobs. Use the frontend hostname for REST, Shortcuts and MCP. Send the issued API key in the `Authorization: Bearer <key>` header only on the authenticated endpoints below.
-
-| Method | Frontend URL | Purpose |
-| --- | --- | --- |
-| GET, HEAD | `https://lynky-hs.vercel.app/{code}` | Open a short link |
-| POST | `https://lynky-hs.vercel.app/api/v1/urls` | Shorten from the web form, with Turnstile when enabled |
-| POST | `https://lynky-hs.vercel.app/api/v1/r/{code}` | Resolve a short link. GET and HEAD also work when redirect verification is off |
-| POST | `https://lynky-hs.vercel.app/api/v1/api/urls` | Shorten via REST or Shortcuts with an API key |
-| GET | `https://lynky-hs.vercel.app/api/v1/api/stats/usage` | Read usage with an API key |
-| POST | `https://lynky-hs.vercel.app/api/v1/mcp` | Use Streamable HTTP with an API key. See the [setup guide](https://lynky-hs.vercel.app/mcp) and [MCP reference](https://lynky-hs.vercel.app/mcp.json) |
-| GET, POST | [https://lynky-hs.vercel.app/api/v1/status](https://lynky-hs.vercel.app/api/v1/status) | Public service status and key format |
-| GET | [https://lynky-hs.vercel.app/api/v1/stats](https://lynky-hs.vercel.app/api/v1/stats) | Public link and redirect totals |
-| GET, POST | `https://lynky-hs.vercel.app/api/v1/ping` | Compatibility ping |
-| GET | `https://lynky-hs.vercel.app/api/v1/health`, `https://lynky-hs.vercel.app/api/v1/ready` | Proxied liveness and readiness |
-
-#### Sysadmin
-
-The [Sysadmin page](https://lynky-hs.vercel.app/sysadmin) uses `https://lynky-hs.vercel.app/sysadmin/api` as its base URL. Protected requests use the session cookie. Dashboard writes also require the frontend origin and CSRF token.
-
-| Method | Path relative to the Sysadmin base | Purpose |
-| --- | --- | --- |
-| GET | `/auth/status` | Check enrollment state |
-| POST | `/auth/setup`, `/auth/recovery` | Start setup or recovery |
-| POST | `/auth/{flow}/options`, `/auth/{flow}/verify` | Passkey steps for `enroll`, `activate` or `passkey` |
-| GET | `/session`, `/dashboard` | Validate the session or load metrics and API keys |
-| POST | `/session/activity`, `/logout` | Register user activity or sign out |
-| GET | `/metrics`, `/metrics/monthly?month=YYYY-MM`, `/errors?limit=100` | Read stored metrics, monthly history or recent errors |
-| POST | `/metrics/refresh`, `/metrics/providers` | Drain queued metrics or check provider usage |
-| GET, POST | `/api-keys` | List or issue keys |
-| POST | `/api-keys/{id}/reset-usage`, `/api-keys/{id}/disable`, `/api-keys/{id}/enable` | Manage an issued key |
-| DELETE | `/api-keys/{id}` | Delete a key |
-
-#### Operations and outbound HTTPS calls
-
-| Method | Endpoint | Purpose |
-| --- | --- | --- |
-| GET | [Backend health](https://short-lynky-hs.vercel.app/health), [backend readiness](https://short-lynky-hs.vercel.app/ready) | Direct deployment probes |
-| GET | [Frontend build flags](https://lynky-hs.vercel.app/lynky-config.json) | Compare Turnstile settings during release verification |
-| POST | `https://short-lynky-hs.vercel.app/internal/metrics/drain` | Signed QStash deliveries to the backend |
-| POST | `https://qstash.upstash.io/v2/publish/{destination}` | Publish a continuation job to the configured drain URL when queued work remains and `QSTASH_TOKEN` is set |
-| GET | `https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit` | Load the Turnstile widget on enabled flows |
-| POST | `https://challenges.cloudflare.com/turnstile/v0/siteverify` | Verify Turnstile tokens on the backend |
-| POST | `UPSTASH_REDIS_REST_URL` | Run Redis commands against the configured HTTPS database endpoint |
-| GET | `https://api.upstash.com/v2/redis/stats/{databaseId}` | Read Redis usage and check command headroom |
-| GET | `https://api.upstash.com/v2/qstash/stats/{userId}?period=1d` | Read daily QStash usage |
-| GET | `https://api.vercel.com/v1/billing/charges` | Read configured Vercel usage meters |
-
-The [tracker](backend/config/trackers/sources.json) and [blocklist](backend/config/blocklists/sources.json) manifests list the upstream sources used during dataset refreshes.
-
 ### Redirect caching and scheduled metrics
 
 With redirect verification disabled, the frontend proxies short-link GET and
