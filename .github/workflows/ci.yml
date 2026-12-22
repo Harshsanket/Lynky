@@ -22,7 +22,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -90,7 +90,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -126,7 +126,7 @@ jobs:
       LYNKY_FRONTEND_URL: ${{ vars.LYNKY_FRONTEND_URL || 'https://lynky-hs.vercel.app' }}
       LYNKY_BACKEND_URL: ${{ vars.LYNKY_BACKEND_URL || 'https://short-lynky-hs.vercel.app' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-node@v4
