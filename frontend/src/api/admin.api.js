@@ -30,6 +30,7 @@ export const adminLogout = (csrfToken) =>
     headers: { "X-CSRF-Token": csrfToken },
   });
 
+export const getAdminErrors = (signal) => request("/errors?limit=100", { signal });
 export const getAdminMetrics = (signal) => request("/metrics", { signal });
 export const getAdminDashboard = (signal) => request("/dashboard", { signal });
 

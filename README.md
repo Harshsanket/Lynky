@@ -204,22 +204,27 @@ A disabled flow skips widget loading, token submission and server verification. 
 
 ### Redirect caching and scheduled metrics
 
-The frontend serves a separate static `redirect.html` for short links. It loads the
-redirect UI without the main app bundle. The two public summary
+With redirect verification disabled, the frontend proxies short-link GET and
+HEAD requests directly to the resolver. Successful responses carry HTTP 302
+and a Location header. With verification enabled, the browser first loads
+`redirect.html` and submits a Turnstile token as a form. The resolver returns
+HTTP 303 so the destination receives a GET without the token. JSON POST
+clients still receive a JSON destination for compatibility.
+
+The two public summary
 GETs return explicit CDN cache headers through dedicated frontend functions.
 The backend still authenticates the frontend proxy. Resolver and Sysadmin
 responses use `no-store`.
 
 When redirect verification and its frontend site key are configured, the redirect HTML
-preconnects to Cloudflare and preloads the explicit-render Turnstile script.
-The widget renders after the local missing-link checks and shares the preloaded
-download with the script loader.
+preconnects to Cloudflare and starts the asynchronous Turnstile script at
+the top of the document. The widget waits for the local missing-link and
+cooldown checks. Enabled homepage and recovery flows also start the script in
+the document head. The backend reuses a bounded Siteverify connection pool
+with the existing four-second deadline.
 
-Browser Performance marks use the `lynky.redirect.` prefix. Capture them before
-destination navigation. The `handoff` mark's `startTime` measures navigation
-start through Lynky's call to `location.replace()`. Other marks cover attempt
-startup, local checks, script readiness, widget rendering, interactive challenges,
-the token callback, the resolver POST, and cleanup. Resolver responses expose
+Browser Performance marks use the `lynky.redirect.` prefix for verification
+and form submission. Resolver responses expose
 `Server-Timing` durations for Siteverify, cache lookup, and
 MongoDB lookup when needed. Use `X-Request-Id` to correlate a response with
 backend logs. These spans cover selected operations, so remaining POST time
@@ -242,14 +247,25 @@ entries start with a 60-second TTL capped by the link's expiry. Confirmed
 misses use a 10-second TTL and a per-instance admission cap. A resolved link
 can enter the cache after its first MongoDB read.
 
-The browser remembers a confirmed missing code for up to 10 seconds across
-same-origin tabs. With redirect verification enabled, repeated visits to that
+With verification enabled, the browser remembers a confirmed missing code for up to 10 seconds across
+same-origin tabs. Repeated visits to that
 code trigger Turnstile on the third attempt or after 30 seconds of repeated attempts. If verification succeeds and
 the code is still missing, the browser applies a 100-second cooldown for that
 code. Each backend instance keeps at most 10,000 missing codes. A new code at
 capacity evicts the oldest entry. The next lookup after expiry retries storage.
 
-A successful resolution adds one redirect. Serving a validated cached destination
+Production collects 250 ms runtime samples in the background while an
+instance connected to MongoDB handles traffic, and during signed maintenance.
+Each instance takes at most one sample per minute. Cache-only traffic does
+not open a database connection for sampling. The dashboard shows the sample
+count, covered minutes, latest sample time and a MongoDB ping from the serving
+region. The ping includes driver and connection-pool overhead.
+The 24-hour charts and monthly peaks reflect those samples. Production keeps
+development stage diagnostics disabled. Incomplete months indicate that some
+request counters were skipped or failed to queue. Runtime sampling cannot
+restore those historical events.
+
+Successful resolutions count as redirects except for HEAD requests. Serving a validated cached destination
 also adds one cache hit. The monthly dashboard divides cache hits by successful
 redirects in the same month to show the share served from cache.
 
@@ -266,6 +282,36 @@ The dashboard shows a countdown to the hourly run and reloads the stored
 metrics one minute after the scheduled time while visible. **Refresh metrics
 now** drains queued stream entries immediately and reloads the stored metrics.
 The manual refresh shares the worker lock and respects the Redis quota guard.
+
+Set the backend secret `QSTASH_TOKEN` to enable automatic continuation jobs.
+A worker reads up to four groups of 96 batches, checking a 12-second budget
+between groups. If work remains, the worker publishes another signed job for
+the same endpoint, deduplicated by the oldest pending stream ID. If publishing
+fails or the token is absent, the scheduled endpoint returns 503 with
+`Retry-After` so QStash can retry. Configure delivery retries on the schedule.
+The worker also requests a retry on lock contention. Quota pauses defer work
+until a later run. Receipts protect already committed totals during redelivery.
+
+The stream holds at most 50,000 batches. A single Redis script checks length
+and appends atomically. The dashboard warns at 80% capacity and reports
+the age of the oldest pending batch. At capacity new events can be lost,
+while existing batches are retained. A month flagged as incomplete indicates
+missed events, independent of the queue backlog. Load recent errors separately
+on the dashboard to inspect the last 100 retained error records.
+
+#### Reading and retaining metrics
+
+| Data | Freshness and retention |
+| --- | --- |
+| Redirect sources and runtime charts | Rolling 24 hours of stored minute buckets. Minute buckets expire after 7 days. |
+| Hourly request aggregates | Expire after 90 days. |
+| Eligible server error records | Loaded on demand, newest 100 first. Expire after 90 days. |
+| Daily aggregates and encrypted monthly snapshots | UTC boundaries, no automatic expiry. |
+| Pending legacy counters | Redis expires these after two hours. The stream uses the capacity limit above. |
+
+MongoDB removes expired records asynchronously. The hourly stream drain can leave traffic totals about an hour behind, longer during retries or quota pauses. Check the oldest queued batch and the last successful drain before interpreting a quiet period. Refreshing can process pending events. It cannot restore dropped events or missing runtime samples. Runtime peaks come from sampled processes during traffic and scheduled work. A dash means no sample or no denominator.
+
+Runtime Cache and Redis hit rates divide validated hits by successful redirects routed through that tier. A miss resolved by MongoDB counts in the selected tier's denominator and in MongoDB resolutions. A fallback counts a successful request that switched from its configured cache or encountered a cache outage. It can overlap with a Redis hit or MongoDB resolution. Direct MongoDB mode alone does not count as a fallback. HEAD, failures and confirmed missing links are excluded. Tier counts start when the updated handlers are deployed. Earlier aggregate hits cannot be attributed to individual tiers.
 
 As Runtime Cache approaches its write limit, set `RUNTIME_CACHE_WRITES=positive`
 to pause shared negative fills or `off` to keep serving existing entries in
@@ -284,8 +330,8 @@ Production requires both short-window settings for each scope. Enable the
 scoped monthly budgets with stream or paused metrics. API calls
 reserve nine commands to cover the maximum limiter, telemetry, and cache
 invalidation attempts. Sysadmin reserves two commands for an ordinary request
-and returns one when a routine success skips telemetry. A manual drain reserves
-14. Hourly key expiry writes come from the shared allowance. A scoped quota
+and returns one when a routine success skips telemetry. Stream dashboard and metrics reads reserve three commands. A manual drain reserves
+16. Hourly key expiry writes come from the shared allowance. A scoped quota
 denial returns HTTP 429 before issuing a Redis command, with a `Retry-After`
 header. Public traffic and the scheduled worker share the provider allowance,
 so total account spend still depends on how much traffic they receive.
@@ -414,6 +460,7 @@ The frontend API client applies its timeout through the response body read. A st
 
 Backend:
 
+- `npm run bench:redirect` uses a disposable loopback `TEST_MONGODB_URI` replica set and a local memory cache. It checks 12 paced database reads and 500 concurrent-workload cache hits, with up to 32 requests in flight. Only HTTP 302 responses with the expected Location and matching Server-Timing stages qualify. Set `BENCH_REDIRECT_P95_MS` for an optional latency ceiling. CI uses a 500 ms ceiling for each workload. Timings exclude a live edge proxy and Cloudflare verification.
 - `npm test` — unit, integration, config, and failure-path tests. Set `TEST_MONGODB_URI` to a disposable MongoDB replica set to run the database tests.
 - `node --import tsx --test tests/*.test.ts` — direct test-runner invocation.
 - `npm run build` — typecheck, copy config, and compile artifacts.
@@ -475,3 +522,19 @@ GPT 6.3 Astra by OpenAI and Gemini 4 Neon by Google were used during development
 ---
 
 a **Harsh Sanket** production
+
+## Release checks
+
+Run `npm run build` in `frontend` to check both documents. Gzip budgets are 110 KiB for the SPA and 7 KiB for the redirect page, including HTML and directly linked local JS, preloads and CSS. Each JS or CSS file has a 190 KiB limit and the combined limit is 385 KiB. External Turnstile downloads are outside these budgets. Edit reserved paths in `frontend/src/lib/redirect-path.js`, then run `node scripts/sync-routes.mjs` from `frontend`. Unit tests check the static Vercel matcher and rewrite order.
+
+The CI workflow checks the production origins after successful production deployment events. Run the workflow manually to repeat the checks. Set repository variables `LYNKY_FRONTEND_URL` and `LYNKY_BACKEND_URL` to override the Lynky defaults. To check another pair from the repository root with Node 24, run
+
+```sh
+LYNKY_FRONTEND_URL=https://lynky-hs.vercel.app \
+LYNKY_BACKEND_URL=https://short-lynky-hs.vercel.app \
+node frontend/scripts/check-deployment.mjs
+```
+
+The check requests public liveness, direct and proxied readiness, public status, the sysadmin HTML shell and the frontend build's `/lynky-config.json`. It compares compiled artifact versions and the three public Turnstile switches. It uses no login credentials or short links. Cache degradation raises a warning. Routing, readiness and configuration failures fail CI after three attempts spaced 30 seconds apart. Both deployments must include the new configuration fields.
+
+Dependabot checks both npm projects and GitHub Actions weekly. Minor and patch npm updates are grouped per project. Major updates stay separate for review.

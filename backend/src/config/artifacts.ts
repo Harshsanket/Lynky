@@ -136,12 +136,16 @@ const hashFileInto = (
   }
 };
 
-export const computeCombinedArtifactHash = (dir: string): string => {
+export const computeCombinedArtifactHash = (dir: string): string => combinedHash(dir);
+
+const combinedHash = (dir: string, verified?: ReadonlyMap<string, Buffer>): string => {
   const hash = crypto.createHash("sha256");
 
   for (const file of ARTIFACT_FILES) {
     hash.update(`${file}\0`, "utf-8");
-    hashFileInto(hash, path.join(dir, file));
+    const content = verified?.get(file);
+    if (content) hash.update(content);
+    else hashFileInto(hash, path.join(dir, file));
   }
 
   return hash.digest("hex");
@@ -369,9 +373,10 @@ const assertPolicy = (value: PolicyArtifact): PolicyArtifact => {
 const verifyJsonHashes = (
   dir: string,
   manifest: ArtifactManifest
-): void => {
+): Map<string, Buffer> => {
+  const verified = new Map<string, Buffer>();
   if (!manifest.artifactFiles) {
-    return;
+    return verified;
   }
 
   for (const file of JSON_ARTIFACT_FILES) {
@@ -399,7 +404,9 @@ const verifyJsonHashes = (
         `${file} hash mismatch`
       );
     }
+    verified.set(file, content);
   }
+  return verified;
 };
 
 let compiledArtifactsSchema:
@@ -480,7 +487,9 @@ export const loadCompiledArtifacts = (
     );
   }
 
-  verifyJsonHashes(resolved, manifest);
+  // Reuse the bytes already read for per-file checks during the combined
+  // integrity check, then release them before the lazy engines are built.
+  const verified = verifyJsonHashes(resolved, manifest);
 
   let trackers: TrackersArtifact | null = null;
   let providers: ProvidersArtifact | null = null;
@@ -513,11 +522,13 @@ export const loadCompiledArtifacts = (
   if (allArtifactsPresent) {
     try {
       artifactHashValid =
-        computeCombinedArtifactHash(resolved) === manifest.artifactSha256;
+        combinedHash(resolved, verified) === manifest.artifactSha256;
     } catch {
       artifactHashValid = false;
     }
   }
+
+  verified.clear();
 
   if (
     !manifest.artifactFiles &&

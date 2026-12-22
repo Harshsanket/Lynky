@@ -29,6 +29,11 @@ export const sendSuccessfulRedirect = (
   res: Response,
   originalUrl: string
 ): void => {
+  // Browser navigations use Location. Preserve the JSON resolver for API clients.
+  if (res.locals.redirectStatus) {
+    res.status(res.locals.redirectStatus).location(originalUrl).end();
+    return;
+  }
   res.status(200).json({
     success: true,
     data: {

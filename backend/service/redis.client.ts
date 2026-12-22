@@ -1,3 +1,4 @@
+import { CACHE_METRIC_FIELDS } from "./cache-metric-fields.js";
 import type { Redis } from "@upstash/redis";
 import { env } from "../src/config/env.js";
 import { getUpstashRedis } from "../lib/redis.js";
@@ -24,7 +25,7 @@ export const MINUTE_METRIC_FIELDS = [
   "status4xx",
   "status5xx",
   "status429",
-  "cacheHit",
+  ...CACHE_METRIC_FIELDS,
   "authFailures",
   "shortCodeExhausted",
   "linksGenerated",
@@ -88,7 +89,12 @@ export const validateMinuteMetricsInput = (
   }
 };
 
+// Reject new work at capacity instead of silently evicting uncommitted batches.
+export const METRIC_STREAM_CAPACITY = 50_000;
+export interface MetricQueueState { pending: number; oldestId: string | null; }
+
 export interface CacheStore {
+  metricQueueState(): Promise<MetricQueueState>;
   get(key: string): Promise<string | null>;
   set(key: string, value: string, ttlSeconds?: number): Promise<void>;
   del(...keys: string[]): Promise<void>;
@@ -278,8 +284,13 @@ export class MemoryCacheStore implements CacheStore {
     for (const key of keys) this.entries.delete(prefixed(key));
   }
 
+  async metricQueueState(): Promise<MetricQueueState> {
+    return { pending: this.metricBatches.size, oldestId: this.metricBatches.keys().next().value ?? null };
+  }
+
   async appendMetricBatch(payload: string): Promise<void> {
-    this.metricBatches.set(`${++this.nextMetricBatch}-0`, payload);
+    if (this.metricBatches.size >= METRIC_STREAM_CAPACITY) throw new Error("Metric stream full");
+    this.metricBatches.set(`${Date.now()}-${++this.nextMetricBatch}`, payload);
   }
 
   async readMetricBatches(limit: number): Promise<Array<{ id: string; payload: string }>> {
@@ -706,8 +717,25 @@ class UpstashCacheStore
     if (keys.length) await this.client.del(...keys.map(prefixed));
   }
 
+  async metricQueueState(): Promise<MetricQueueState> {
+    const result = await this.client.eval(`
+      local first = redis.call('XRANGE', KEYS[1], '-', '+', 'COUNT', 1)
+      return {redis.call('XLEN', KEYS[1]), first[1] and first[1][1] or ''}
+    `, [metricStreamKey], []);
+    if (!Array.isArray(result) || !Number.isSafeInteger(Number(result[0])) ||
+        typeof result[1] !== "string" || (result[1] && !/^\d+-\d+$/.test(result[1]))) {
+      throw new Error("Invalid queue state");
+    }
+    return { pending: Number(result[0]), oldestId: result[1] || null };
+  }
+
   async appendMetricBatch(payload: string): Promise<void> {
-    await this.client.xadd(metricStreamKey, "*", { payload });
+    const accepted = await this.client.eval(`
+      if redis.call('XLEN', KEYS[1]) >= tonumber(ARGV[1]) then return 0 end
+      redis.call('XADD', KEYS[1], '*', 'payload', ARGV[2])
+      return 1
+    `, [metricStreamKey], [METRIC_STREAM_CAPACITY, payload]);
+    if (Number(accepted) !== 1) throw new Error("Metric stream full");
   }
 
   async readMetricBatches(limit: number): Promise<Array<{ id: string; payload: string }>> {

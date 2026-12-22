@@ -31,8 +31,10 @@ const trafficScope = (path: string): TrafficScope | undefined => {
 const redisCommandCost = (scope: TrafficScope, path: string, method: string): number => {
   // Hourly increment, up to four IP-limit commands, XADD and up to three invalidation attempts.
   if (scope === "api") return 9;
-  // A manual drain can do four reads, four deletes, and acquire and release its lock.
-  return method === "POST" && /^\/sysadmin\/api\/metrics\/refresh\/?$/.test(path) ? 14 : 2;
+  // Reserve the queue snapshot in addition to the hourly counter and any error metric.
+  if (method === "GET" && /^\/sysadmin\/api\/(dashboard|metrics)\/?$/.test(path) && env.METRICS_MODE === "stream") return 3;
+  // A manual drain can also check the remaining backlog and read the dashboard queue.
+  return method === "POST" && /^\/sysadmin\/api\/metrics\/refresh\/?$/.test(path) ? 16 : 2;
 };
 
 let emergencyWindow = 0;
@@ -120,7 +122,7 @@ export const rateLimitMiddleware = async (
     /^\/sysadmin\/api\/dashboard\/?$/.test(path) ? 2 : 1;
   if (scope && !await admitScopedBudget(res, scope, units, path, req.method)) return;
 
-  const redirectCode = req.method === "POST" ? /^\/api\/v1\/r\/([0-9A-Za-z]{1,64})\/?$/i.exec(req.path)?.[1] : undefined;
+  const redirectCode = ["GET", "HEAD", "POST"].includes(req.method) ? /^\/api\/v1\/r\/([0-9A-Za-z]{1,64})\/?$/i.exec(req.path)?.[1] : undefined;
   if (redirectCode) setRedirectResponseHeaders(res);
   if ((scope || redirectCode) && env.METRICS_MODE === "stream") refreshRedisHeadroom();
 

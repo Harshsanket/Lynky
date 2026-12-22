@@ -1,6 +1,6 @@
-import { api } from "../api/client.api.js";
+import { resolverPath } from "../lib/redirect-path.js";
 import { loadTurnstileScript } from "../lib/turnstile.js";
-import { beginMissingLinkVisit, forgetMissingLink, checkAfterVerification, rememberConfirmedMiss } from "../lib/missing-links.js";
+import { beginMissingLinkVisit, rememberConfirmedMiss, checkAfterVerification } from "../lib/missing-links.js";
 import "./redirect.css";
 
 const verificationEnabled = import.meta.env.VITE_TURNSTILE_REDIRECT_ENABLED?.trim() === "true";
@@ -64,7 +64,6 @@ export function mountRedirect(root, code) {
     const controller = new AbortController();
     const { signal } = controller;
     mark("attempt");
-    const startedAt = performance.now();
     let settled = false;
     let turnstile;
     let widgetId;
@@ -83,6 +82,29 @@ export function mountRedirect(root, code) {
       signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
     }
 
+    const status = Number(root.dataset.status);
+    if (status) {
+      delete root.dataset.status;
+      if (status === 404 || status === 410) {
+        const until = Number(root.dataset.until);
+        if (verificationEnabled && until > Date.now()) {
+          let passed = false;
+          try {
+            passed = sessionStorage.getItem("lynky.challenge") === code;
+            sessionStorage.removeItem("lynky.challenge");
+          } catch { /* Storage is optional. */ }
+          const deadline = await rememberConfirmedMiss(code, until, passed, true);
+          if (signal.aborted) return;
+          if (deadline) return showCooldown(deadline);
+        }
+        return showMissing();
+      }
+      return show("Could not open this link", status === 403 ? verificationFailed :
+        status === 429 ? "Too many attempts. Please wait before retrying." : "Please try again later.", "error");
+    }
+
+    // Start loading even on SPA navigation. Only render after local checks pass.
+    const script = verificationEnabled ? loadTurnstileScript().catch(() => null) : null;
     const { cached, challenge, cooldownUntil } = await beginMissingLinkVisit(code, verificationEnabled);
     if (signal.aborted) return;
     mark("visit-checked");
@@ -122,55 +144,23 @@ export function mountRedirect(root, code) {
       }
       show("Checking this link");
       mark("post-start");
-      const requestStart = performance.now();
-      try {
-        const response = await api(`/r/${encodeURIComponent(code)}`, {
-          method: "POST",
-          body: JSON.stringify({ turnstileToken }),
-          signal,
-        }).finally(() => mark("post-end"));
-        if (signal.aborted) return;
-
-        const destination = new URL(response?.data?.url);
-        if (destination.protocol !== "https:" && destination.protocol !== "http:") {
-          throw new Error("Invalid redirect destination");
-        }
-
-        if (import.meta.env.DEV && navigator.sendBeacon) {
-          try {
-            const payload = JSON.stringify({ totalMs: performance.now() - startedAt });
-            navigator.sendBeacon(`${import.meta.env.VITE_API_URL}/temp-metrics/client-redirect`,
-              new Blob([payload], { type: "application/json" }));
-          } catch {
-            // Local diagnostics cannot block navigation.
-          }
-        }
-        mark("cleanup-start");
-        await forgetMissingLink(code);
-        if (!signal.aborted) {
-          mark("handoff");
-          window.location.replace(destination.href);
-        }
-      } catch (error) {
-        if (signal.aborted) return;
-        if (error?.status === 404 || error?.status === 410) {
-          if (error.status === 404 && error.data?.success === false && error.data.code === "short_link_missing"
-              && Number.isFinite(error.data.cacheForMs) && error.data.cacheForMs >= 0) {
-            // Deduct transit time so an older server miss never gains a new TTL.
-            const remaining = Math.min(10_000, error.data.cacheForMs) - (performance.now() - requestStart);
-            const until = Date.now() + Math.max(0, Math.floor(remaining));
-            const deadline = await rememberConfirmedMiss(code, until, passedChallenge, verificationEnabled);
-            if (signal.aborted) return;
-            if (deadline) {
-              showCooldown(deadline);
-              return;
-            }
-          }
-          if (!signal.aborted) showMissing();
-        } else {
-          show("Could not open this link", error?.data?.message || "Unable to open this link. Please try again.", "error");
-        }
+      if (verificationEnabled) {
+        try { sessionStorage.setItem("lynky.challenge", passedChallenge ? code : ""); }
+        catch { /* Storage is optional. */ }
       }
+      // Submit as a navigation so the browser follows the HTTP redirect itself.
+      const form = document.createElement("form");
+      form.method = turnstileToken ? "post" : "get";
+      form.action = resolverPath(code);
+      if (turnstileToken) {
+        const input = document.createElement("input");
+        input.type = "hidden";
+        input.name = "turnstileToken";
+        input.value = turnstileToken;
+        form.append(input);
+      }
+      root.append(form);
+      form.submit();
     };
 
     if (!verificationEnabled) {
@@ -178,7 +168,8 @@ export function mountRedirect(root, code) {
       return;
     }
 
-    loadTurnstileScript().then((instance) => {
+    script.then((instance) => {
+      if (!instance) return fail(verificationFailed);
       if (signal.aborted) return;
       mark("script-ready");
       turnstile = instance;

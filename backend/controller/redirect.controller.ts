@@ -56,10 +56,20 @@ const sendServerError = (res: Response, message: string): Response => {
   });
 };
 
-const sendResolvedDestination = (res: Response, originalUrl: string, source: "cache" | "mongo"): void => {
+const sendResolvedDestination = (res: Response, originalUrl: string, source: "cache" | "mongo",
+  tier: RedirectCacheResult["tier"], cacheFallback: boolean): void => {
   sendSuccessfulRedirect(res, originalUrl);
+  if (res.req?.method === "HEAD") return;
   markRequestMetric(res, "redirects");
-  if (source === "cache") markRequestMetric(res, "cacheHit");
+  if (tier === "runtime") markRequestMetric(res, "runtimeLookups");
+  if (tier === "redis") markRequestMetric(res, "redisLookups");
+  if (cacheFallback) markRequestMetric(res, "cacheFallbacks");
+  if (source === "cache") {
+    markRequestMetric(res, "cacheHit");
+    markRequestMetric(res, tier === "runtime" ? "runtimeHits" : "redisHits");
+  } else {
+    markRequestMetric(res, "mongoResolutions");
+  }
   if (env.CLICK_STORAGE_MODE === "exact") {
     runInBackground(recordSuccessfulRedirect, {
       event: "redirect_background_failed",
@@ -117,9 +127,9 @@ export const redirectToOriginalUrl = async (
         validateStoredDestination(originalUrl);
         decryptValidateMs = performance.now() - dvStart;
 
-        sendResolvedDestination(res, originalUrl, "cache");
+        sendResolvedDestination(res, originalUrl, "cache", tier, cacheFallback);
         recordTempRedirectMetric({
-          status: 200,
+          status: res.statusCode,
           outcome: "hot_cache",
           cacheLookupMs,
           mongoLookupMs: 0,
@@ -284,9 +294,9 @@ export const redirectToOriginalUrl = async (
     }
 
     decryptValidateMs = performance.now() - dvStart;
-    sendResolvedDestination(res, originalUrl, "mongo");
+    sendResolvedDestination(res, originalUrl, "mongo", tier, cacheFallback);
     recordTempRedirectMetric({
-      status: 200,
+      status: res.statusCode,
       outcome: "cold_mongo",
       cacheLookupMs,
       mongoLookupMs,

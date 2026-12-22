@@ -28,6 +28,10 @@ setCacheStoreForTests({
       1, "lynky:" + key, value,
     )) === 1;
   },
+  async metricQueueState() {
+    const [first] = await redis.xrange(stream, "-", "+", "COUNT", 1);
+    return { pending: await redis.xlen(stream), oldestId: first?.[0] ?? null };
+  },
   async readMetricBatches(limit) {
     return (await redis.xrange(stream, "-", "+", "COUNT", limit)).map(([id, [, payload]]) => ({ id, payload }));
   },

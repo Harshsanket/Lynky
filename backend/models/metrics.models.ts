@@ -14,6 +14,12 @@ export interface IMetricRollup extends Document {
   status5xx: number;
   status429: number;
   cacheHit: number;
+  runtimeLookups?: number;
+  runtimeHits?: number;
+  redisLookups?: number;
+  redisHits?: number;
+  mongoResolutions?: number;
+  cacheFallbacks?: number;
   cacheMiss?: number;
   redisHit?: number;
   redisMiss?: number;
@@ -30,6 +36,7 @@ export interface IMetricRollup extends Document {
    * attempts, and read by the sysadmin dashboard aggregate.
    */
   shortCodeExhausted: number;
+  sampleCount?: number;
   eventLoopLagP99Ms?: number;
   eventLoopLagMaxMs?: number;
   rssMb?: number;
@@ -47,6 +54,12 @@ const metricFields = {
   status5xx: { type: Number, default: 0, min: 0 },
   status429: { type: Number, default: 0, min: 0 },
   cacheHit: { type: Number, default: 0, min: 0 },
+  runtimeLookups: { type: Number, min: 0 },
+  runtimeHits: { type: Number, min: 0 },
+  redisLookups: { type: Number, min: 0 },
+  redisHits: { type: Number, min: 0 },
+  mongoResolutions: { type: Number, min: 0 },
+  cacheFallbacks: { type: Number, min: 0 },
   cacheMiss: { type: Number, min: 0 },
   redisHit: { type: Number, min: 0 },
   redisMiss: { type: Number, min: 0 },
@@ -73,6 +86,7 @@ const metricOptions = {
 const minuteSchema = new Schema<IMetricRollup>(
   {
     ...metricFields,
+    sampleCount: { type: Number, min: 0 },
     expireAt: {
       type: Date,
       index: { expires: 0 },

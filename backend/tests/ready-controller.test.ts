@@ -94,8 +94,15 @@ test("response shape matches the existing readiness contract", async () => {
     "requestId",
     "status",
     "timestamp",
+    "turnstile",
     "version",
   ]);
+  const { env } = await import("../src/config/env.js");
+  assert.deepEqual(res.body.turnstile, {
+    home: env.TURNSTILE_HOME_ENABLED,
+    redirect: env.TURNSTILE_REDIRECT_ENABLED,
+    sysadmin: env.TURNSTILE_SYSADMIN_ENABLED,
+  });
   assert.deepEqual(res.body.config, {
     status: "ok",
     artifactVersion: "test-config",

@@ -11,8 +11,8 @@ export default defineConfig((configEnv) => ({
     rolldownOptions: {
       input: fileURLToPath(new URL("./redirect.html", import.meta.url)),
       output: {
-        entryFileNames: "assets/redirect-shell-[hash].js",
-        assetFileNames: "assets/redirect-shell-[hash][extname]",
+        entryFileNames: "assets/redirect-shell.js",
+        assetFileNames: "assets/redirect-shell[extname]",
       },
     },
   },

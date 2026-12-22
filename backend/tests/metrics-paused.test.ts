@@ -137,6 +137,14 @@ test("redirectToOriginalUrl counts exact-mode redirects in MongoDB even when met
   env.REDIRECT_CACHE_MODE = "redis";
   env.CLICK_STORAGE_MODE = "exact";
 
+  const head = makeRes(200);
+  head.req = { method: "HEAD" };
+  await redirectToOriginalUrl({ params: { code: "exact1" }, method: "HEAD" } as any, head);
+  await flushBackgroundTasksForTests();
+  assert.equal(statsUpdates.length, 0);
+  assert.equal(head.locals.metrics.redirects, 0);
+  assert.equal(head.locals.metrics.cacheHit, 0);
+
   const exactRes = makeRes(200);
   await redirectToOriginalUrl({ params: { code: "exact1" } } as any, exactRes);
   await flushBackgroundTasksForTests();
@@ -157,4 +165,42 @@ test("redirectToOriginalUrl counts exact-mode redirects in MongoDB even when met
   assert.equal(hybridRes.statusCode, 200);
   assert.equal(statsUpdates.length, 1);
   assert.equal(recordRedirect.mock.callCount(), 0);
+});
+
+test("production samples runtime once per minute with stage diagnostics disabled", async (t) => {
+  const { MetricsMinute, MetricsMonthly } = await import("../models/metrics.models.js");
+  const { sampleProductionRuntime } = await import("../service/telemetry.service.js");
+  const previous = env.isProduction;
+  t.after(() => { env.isProduction = previous; });
+  env.isProduction = true;
+  assert.equal(env.SERVER_STAGE_TIMINGS, false);
+  withReadyState(t, 1);
+  const minute = t.mock.method(MetricsMinute, "findOneAndUpdate", async () => null);
+  t.mock.method(MetricsMonthly, "findOne", () => ({ lean: async () => null }));
+  const month = t.mock.method(MetricsMonthly, "updateOne", async () => ({ upsertedCount: 1 }));
+  await Promise.all([sampleProductionRuntime(), sampleProductionRuntime()]);
+  assert.equal(minute.mock.callCount(), 1);
+  assert.equal(month.mock.callCount(), 1);
+  const [filter, update] = minute.mock.calls[0]!.arguments as unknown as [
+    { route: string }, { $max: Record<string, number> },
+  ];
+  assert.equal(filter.route, "__telemetry__");
+  for (const key of ["eventLoopLagP99Ms", "eventLoopLagMaxMs", "rssMb", "heapUsedMb"]) {
+    assert.ok((update.$max[key] ?? 0) > 0, key);
+  }
+  assert.match(JSON.stringify(month.mock.calls[0]!.arguments[0]), /__telemetry__/);
+});
+
+test("queue saturation preserves the oldest batch and resumes after acknowledgement", async () => {
+  const { METRIC_STREAM_CAPACITY } = await import("../service/redis.client.js");
+  const store = new MemoryCacheStore();
+  for (let i = 0; i < METRIC_STREAM_CAPACITY; i++) await store.appendMetricBatch(String(i));
+  const full = await store.metricQueueState();
+  assert.equal(full.pending, METRIC_STREAM_CAPACITY);
+  await assert.rejects(store.appendMetricBatch("overflow"), /stream full/);
+  assert.deepEqual(await store.metricQueueState(), full);
+  assert.equal((await store.readMetricBatches(1))[0]?.payload, "0");
+  await store.deleteMetricBatches([full.oldestId!]);
+  await store.appendMetricBatch("resumed");
+  assert.equal((await store.metricQueueState()).pending, METRIC_STREAM_CAPACITY);
 });

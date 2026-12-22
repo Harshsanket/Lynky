@@ -513,3 +513,51 @@ for (const mode of ["legacy", "stream"] as const) {
       model.collection.deleteMany(routes)));
   });
 }
+
+run("dashboard aggregates more than 500 minute rows and excludes old samples", async (t) => {
+  const { getDashboardMetrics } = await import("../service/metrics.service.js");
+  const prefix = "/test-dashboard-count/";
+  const before = await getDashboardMetrics();
+  t.after(async () => { await MetricsMinute.deleteMany({ route: /^\/test-dashboard-count\// }); });
+  await MetricsMinute.insertMany(Array.from({ length: 502 }, (_, index) => ({
+    route: prefix + index, windowStart: new Date(Date.now() - (index === 501 ? 25 * 3600000 : 0)),
+    cacheHit: 2, redisHits: 2, redisLookups: 3, shortCodeExhausted: 1,
+  })));
+  const result = await getDashboardMetrics();
+  assert.equal(result.cache.redisHits - before.cache.redisHits, 1002);
+  assert.equal(result.cache.redisLookups - before.cache.redisLookups, 1503);
+  assert.equal(result.cache.cacheHit - before.cache.cacheHit, 1002);
+  assert.equal(result.shortCodeExhausted - before.shortCodeExhausted, 501);
+  assert.equal(typeof result.database.pingMs, "number");
+  for (const key of ["errors", "daily", "hourly", "latestMinute"]) assert.ok(!(key in result));
+});
+
+run("a full drain schedules a signed continuation and reports the remaining queue", async (t) => {
+  const { randomUUID } = await import("node:crypto");
+  const { Client } = await import("@upstash/qstash");
+  const { env } = await import("../src/config/env.js");
+  const { runMetricsMaintenance } = await import("../service/metric-drain.service.js");
+  const { getDashboardMetrics } = await import("../service/metrics.service.js");
+  const store = new MemoryCacheStore();
+  setCacheStoreForTests(store);
+  const previous = { METRICS_MODE: env.METRICS_MODE, QSTASH_METRICS: env.QSTASH_METRICS };
+  t.after(() => { Object.assign(env, previous); setCacheStoreForTests(new MemoryCacheStore()); });
+  env.METRICS_MODE = "stream";
+  const url = "https://fixture.invalid/internal/metrics/drain";
+  env.QSTASH_METRICS = { url, currentKey: "fixture", nextKey: "next", token: "publisher" };
+  const publish = t.mock.method(Client.prototype, "publishJSON", async () => ({ messageId: "scheduled" }));
+  for (let i = 0; i < 385; i++) {
+    await store.appendMetricBatch(JSON.stringify({ id: randomUUID(), events: [] }));
+  }
+  assert.equal((await getDashboardMetrics()).queue?.pending, 385);
+  const first = await runMetricsMaintenance({ streamOnly: true });
+  assert.deepEqual(first, { drained: 384, mayHaveMore: true, continuationScheduled: true });
+  assert.equal(publish.mock.callCount(), 1);
+  assert.equal(publish.mock.calls[0]!.arguments[0]!.url, url);
+  const remaining = (await getDashboardMetrics()).queue;
+  assert.equal(remaining?.pending, 1);
+  assert.ok(remaining?.oldestAt);
+  assert.deepEqual(await runMetricsMaintenance({ streamOnly: true }), { drained: 1 });
+  assert.equal((await store.metricQueueState()).pending, 0);
+  assert.equal(publish.mock.callCount(), 1);
+});

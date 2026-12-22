@@ -88,3 +88,65 @@ test('only public summary reads receive CDN caching headers', async (t) => {
   assert.equal(credentialed.headers.get('vercel-cdn-cache-control'), 'no-store');
   assert.deepEqual(targets, [['/api/v1/status', 'GET'], ['/api/v1/status', 'POST'], ['/api/v1/stats', 'GET']]);
 });
+
+test('short links preserve backend redirects without forwarding the query or following Location', async (t) => {
+  const previous = process.env.VITE_TURNSTILE_REDIRECT_ENABLED;
+  t.after(() => {
+    if (previous === undefined) delete process.env.VITE_TURNSTILE_REDIRECT_ENABLED;
+    else process.env.VITE_TURNSTILE_REDIRECT_ENABLED = previous;
+  });
+  process.env.VITE_TURNSTILE_REDIRECT_ENABLED = 'false';
+  const fetchMock = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url.pathname, '/api/v1/r/AbC123');
+    assert.equal(url.search, '');
+    assert.equal(init.redirect, 'manual');
+    assert.equal(init.headers.has('cookie'), false);
+    assert.equal(init.headers.has('authorization'), false);
+    return Response.redirect('https://example.org/destination', 302);
+  });
+  const request = new Request('https://front.example/AbC123/?ignore=1', {
+    headers: { cookie: 'unused=1', authorization: 'Bearer unused' },
+  });
+  const result = await proxyRequest(request);
+  assert.equal(result.status, 302);
+  assert.equal(result.headers.get('location'), 'https://example.org/destination');
+  assert.equal(await proxyRequest(new Request('https://front.example/sysadmin')), undefined);
+  process.env.VITE_TURNSTILE_REDIRECT_ENABLED = 'true';
+  assert.equal(await proxyRequest(request), undefined);
+  assert.equal(fetchMock.mock.callCount(), 1);
+});
+
+test('failed browser navigations show the short-link error page and preserve HTTP status', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    code: 'short_link_missing', cacheForMs: 9000,
+  }, { status: 404 }));
+  const response = await proxyRequest(new Request('https://front.example/api/v1/r/AbC123', {
+    method: 'POST', headers: { accept: 'text/html' }, body: new URLSearchParams({ turnstileToken: 'fixture' }),
+  }));
+  assert.equal(response.status, 404);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.match(await response.text(), /data-code="AbC123" data-status="404" data-until="[1-9]\d+"/);
+});
+
+test('resolver network errors provide a retryable HTML page without caching failures', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('offline'); });
+  const response = await proxyRequest(new Request('https://front.example/api/v1/r/Retry7', {
+    method: 'POST', headers: { accept: 'text/html' }, body: new URLSearchParams({ turnstileToken: 'fixture' }),
+  }));
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get('retry-after'), '5');
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.match(await response.text(), /data-code="Retry7" data-status="503"/);
+});
+
+test('static Vercel rules match the shared short-link router', async () => {
+  const { codePattern, shortLinkRewrites, shortLinkTarget } = await import('./redirect-path.js');
+  const { config } = await import('../../middleware.js');
+  const { rewrites } = JSON.parse(fs.readFileSync(path.join(projectDir, 'vercel.json')));
+  assert.deepEqual(rewrites.slice(-3, -1), shortLinkRewrites(), 'Run node scripts/sync-routes.mjs');
+  assert.ok(config.matcher.includes('/:code(' + codePattern + ')'));
+  assert.equal(shortLinkTarget('/SysAdmin/', 'GET', false), null);
+  assert.equal(shortLinkTarget('/Ab7/', 'HEAD', false), '/api/v1/r/Ab7');
+  assert.equal(shortLinkTarget('/Ab7', 'POST', false), null);
+  assert.equal(shortLinkTarget('/Ab7', 'GET', true), '/redirect.html');
+});

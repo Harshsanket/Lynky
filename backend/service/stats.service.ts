@@ -16,7 +16,7 @@ import { runInBackground } from "../src/utils/background.js";
  * page (and `/status`) from querying MongoDB on every visit. Redis holds only
  * unflushed deltas, never the authoritative totals.
  */
-interface RolledUpStats {
+export interface RolledUpStats {
   totalLinks: number;
   totalRedirects: number;
   metricsRolledUpAt?: Date;

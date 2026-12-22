@@ -61,6 +61,7 @@ Object.assign(process.env, {
   CLICK_STORAGE_MODE: "hybrid",
   METRICS_MODE: streamMode ? "stream" : "legacy",
   REDIRECT_CACHE_MODE: streamMode ? "runtime" : "legacy",
+  QSTASH_TOKEN: "",
   QSTASH_CURRENT_SIGNING_KEY: streamMode ? signingKey : "",
   QSTASH_NEXT_SIGNING_KEY: streamMode ? randomBytes(32).toString("hex") : "",
   QSTASH_METRICS_URL: streamMode ? scheduleUrl : "",
@@ -327,7 +328,7 @@ try {
     await flushBackgroundTasksForTests();
     assert.deepEqual(Object.fromEntries(Object.entries(redisCommands).map(([key, count]) =>
       [key, count - (baseline[key] ?? 0)]).filter(([, delta]) => delta)),
-    { incrby: 1, xadd: 1 });
+    { incrby: 1, eval: 1 });
     assert.equal(linkReads - beforeReads, 1);
 
     const pending = (await (await get("/api/v1/stats")).json()).data;
@@ -358,8 +359,34 @@ try {
     assert.equal(await redis.xlen("lynky:metrics:stream:v1"), 0);
     assert.equal((await Stats.findOne({ key: "global" }).lean()).totalRedirects, 3);
 
+    // An interrupted worker must be retried even without a separate publish credential.
+    const queue = getCacheStore();
+    assert.deepEqual(await queue.metricQueueState(), { pending: 0, oldestId: null });
+    const lockKey = "metrics:stream-drain:lock";
+    assert.ok(await queue.setNx(lockKey, "interrupted", 60));
+    assert.equal((await drain()).status, 503);
+    await queue.delIfEquals(lockKey, "interrupted");
+    const queued = redis.pipeline();
+    for (let i = 0; i < 385; i++) {
+      queued.xadd("lynky:metrics:stream:v1", "*", "payload", JSON.stringify({ id: randomUUID(), events: [] }));
+    }
+    await queued.exec();
+    const backlog = await queue.metricQueueState();
+    assert.equal(backlog.pending, 385);
+    assert.ok(backlog.oldestId);
+    const partial = await drain();
+    assert.equal(partial.status, 503);
+    assert.equal(partial.headers.get("retry-after"), "30");
+    assert.equal((await partial.json()).mayHaveMore, true);
+    assert.equal((await queue.metricQueueState()).pending, 1);
+    assert.equal((await drain()).status, 200);
+    assert.equal((await queue.metricQueueState()).pending, 0);
+
     const runtimeMonth = (await getMonthlyMetrics()).month.metrics;
     assert.equal(runtimeMonth.redirects, 3);
+    assert.equal(runtimeMonth.runtimeHits, runtimeMonth.cacheHit);
+    assert.equal(runtimeMonth.runtimeLookups, 3);
+    assert.equal(runtimeMonth.mongoResolutions, 3 - runtimeMonth.runtimeHits);
     // Either concurrent request may find the entry filled by its peer.
     assert.equal(runtimeMonth.cacheHit, runtimeReadsServed - beforeServed);
 
@@ -387,7 +414,9 @@ try {
 
     failRedis = true;
     assert.equal((await resolveLink(path)).status, 200);
-    const blockedCreate = await webCreate(destination("overload"));
+    // Public traffic accounting is best effort. Scoped API admission still fails closed.
+    assert.equal((await webCreate(destination("overload"))).status, 201);
+    const blockedCreate = await shortcut(destination("scoped-overload"));
     assert.equal(blockedCreate.status, 503);
     assert.equal(blockedCreate.headers.get("retry-after"), "15");
     const emergency = await Promise.all(Array.from({ length: 19 }, () =>
@@ -415,7 +444,7 @@ try {
     assert.equal((await resolveLink(path)).status, 200);
     await flushBackgroundTasksForTests();
     assert.equal(redisCommands.incrby - beforePause.incrby, 1);
-    assert.equal(redisCommands.xadd, beforePause.xadd);
+    assert.equal(redisCommands.eval, beforePause.eval);
 
     env.RUNTIME_CACHE_WRITES = "positive";
     const beforeNegativeWrite = runtimeWrites;

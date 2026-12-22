@@ -1,3 +1,4 @@
+import { Client } from "@upstash/qstash";
 import { randomUUID } from "node:crypto";
 import type { ClientSession } from "mongoose";
 import { env } from "../src/config/env.js";
@@ -69,12 +70,12 @@ export const drainMetricStream = async (): Promise<number> => {
 
 export const runMetricsMaintenance = async (
   { streamOnly = false }: { streamOnly?: boolean } = {}
-): Promise<{ drained: number; deferred?: true; mayHaveMore?: true }> => {
+): Promise<{ drained: number; deferred?: true; busy?: true; mayHaveMore?: true; continuationScheduled?: true }> => {
   if (!hasRedisHeadroom()) return { drained: 0, deferred: true };
 
   const store = getCacheStore();
   const token = randomUUID();
-  if (!await store.setNx(LOCK_KEY, token, 60)) return { drained: 0, deferred: true };
+  if (!await store.setNx(LOCK_KEY, token, 60)) return { drained: 0, deferred: true, busy: true };
 
   try {
     let drained = 0;
@@ -85,19 +86,31 @@ export const runMetricsMaintenance = async (
       drained += lastCount;
       if (lastCount < BATCH_LIMIT) break;
     }
-    if (streamOnly) {
-      return { drained, ...(lastCount === BATCH_LIMIT ? { mayHaveMore: true } : {}) };
+    if (!streamOnly) {
+      const hour = Math.floor(Date.now() / 3_600_000);
+      if (hour !== lastCleanupHour) {
+        await cleanupHourlyRateBuckets();
+        lastCleanupHour = hour;
+      }
+      await flushOldMetrics({ force: true });
+      if (env.CLICK_STORAGE_MODE !== "exact") await flushDueClicks({ force: true });
     }
-    const hour = Math.floor(Date.now() / 3_600_000);
-    if (hour !== lastCleanupHour) {
-      await cleanupHourlyRateBuckets();
-      lastCleanupHour = hour;
+    if (lastCount < BATCH_LIMIT) return { drained };
+    const { oldestId } = await store.metricQueueState();
+    if (!oldestId) return { drained };
+    const config = env.QSTASH_METRICS;
+    if (!config?.token) return { drained, mayHaveMore: true };
+    // A duplicate delivery cannot enqueue multiple jobs for the same queue head.
+    try {
+      await new Client({ token: config.token }).publishJSON({
+        url: config.url, body: { continuation: true }, delay: 2, retries: 5,
+        deduplicationId: `metrics-${oldestId}`,
+      });
+      return { drained, mayHaveMore: true, continuationScheduled: true };
+    } catch {
+      logWarn("metrics_continuation_failed");
+      return { drained, mayHaveMore: true };
     }
-    // Legacy writers can coexist during a rolling deployment. Their counters
-    // use separate keys and continue to drain until their last batch clears.
-    await flushOldMetrics({ force: true });
-    if (env.CLICK_STORAGE_MODE !== "exact") await flushDueClicks({ force: true });
-    return { drained };
   } finally {
     await store.delIfEquals(LOCK_KEY, token).catch(() => {});
   }

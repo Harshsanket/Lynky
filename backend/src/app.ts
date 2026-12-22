@@ -29,7 +29,6 @@ import urlRoutes from "../routes/url.routes.js";
 import externalApiRoutes from "../routes/external-api.routes.js";
 import mcpRoutes from "../routes/mcp.routes.js";
 import statusRoutes from "../routes/status.routes.js";
-import adminRoutes from "../routes/admin.routes.js";
 import redirectRoutes from "../routes/redirect.routes.js";
 import tempMetricsRoutes from "../routes/temp-metrics.routes.js";
 
@@ -67,7 +66,6 @@ app.use("/api/v1/r", (_req, res, next) => {
 // Authenticate the proxy before parsing bodies or recording Redis metrics.
 app.use(proxyAuthMiddleware);
 app.use(corsMiddleware);
-app.use(cookieParser());
 app.use(metricsMiddleware);
 // Reserve scoped capacity before malformed JSON or a rejected request can
 // incur Redis metrics writes.
@@ -77,6 +75,9 @@ app.use(jsonMiddleware);
 /* -------------------------------------------------------------------------- */
 /*  Routes                                                                     */
 /* -------------------------------------------------------------------------- */
+
+// Resolve short links before traversing unrelated routers.
+app.use("/api/v1", redirectRoutes);
 
 // Liveness and readiness stay database-independent.
 app.use("/", healthRoutes);
@@ -94,8 +95,13 @@ app.use("/api/v1", statusRoutes);
 // Sysadmin API (Mongo-backed sessions; no Redis dependency for login).
 app.use(
   "/sysadmin/api",
+  cookieParser(),
   databaseConnectionMiddleware,
-  adminRoutes
+  async (req, res, next) => {
+    // Keep the WebAuthn implementation out of public cold starts.
+    const { default: adminRoutes } = await import("../routes/admin.routes.js");
+    adminRoutes(req, res, next);
+  }
 );
 
 // Apply the frontend checks and MongoDB connection only on web creation.
@@ -110,9 +116,6 @@ app.use(
 
 // Stateless Streamable HTTP MCP endpoint for AI agents.
 app.use("/api/v1/mcp", mcpRoutes);
-
-// Short-code resolve API: POST `/api/v1/r/<code>` returns a verified destination.
-app.use("/api/v1", redirectRoutes);
 
 /* -------------------------------------------------------------------------- */
 /*  Centralised 404 + error handling                                           */

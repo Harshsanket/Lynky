@@ -41,8 +41,9 @@ export default function MetricsRefresh({ hourly, onRefresh, onScheduledRefresh, 
     setMessage("");
     setError("");
     try {
-      const { drained, mayHaveMore } = await onRefresh();
+      const { drained, mayHaveMore, continuationScheduled } = await onRefresh();
       if (!drained) setMessage("Metrics are up to date. The queue was empty.");
+      else if (continuationScheduled) setMessage("Metrics refreshed. Another batch is scheduled.");
       else if (mayHaveMore) setMessage("Metrics refreshed. More batches may be queued.");
       else setMessage("Metrics refreshed.");
     } catch (failure) {

@@ -135,6 +135,11 @@ export const createReadyController = (
     return res.status(ready ? 200 : 503).json({
       status: ready && cache.available ? "ready" : "degraded",
       config,
+      turnstile: {
+        home: env.TURNSTILE_HOME_ENABLED,
+        redirect: env.TURNSTILE_REDIRECT_ENABLED,
+        sysadmin: env.TURNSTILE_SYSADMIN_ENABLED,
+      },
       blocklist,
       db: {
         status: databaseReady ? "ok" : "unavailable",

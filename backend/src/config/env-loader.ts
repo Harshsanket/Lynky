@@ -68,7 +68,7 @@ export interface AppEnv {
   REDIRECT_CACHE_MODE: RedirectCacheMode;
   RUNTIME_CACHE_WRITES: RedirectCacheWrites;
   METRICS_MODE: MetricsMode;
-  QSTASH_METRICS: { url: string; currentKey: string; nextKey: string } | null;
+  QSTASH_METRICS: { token?: string; url: string; currentKey: string; nextKey: string } | null;
   CLICK_EXACT_BELOW_PER_HOUR: number;
   CLICK_FLUSH_EVERY_N: number;
   CLICK_FLUSH_INTERVAL_MS: number;
@@ -602,8 +602,9 @@ export const loadEnv = (
   const currentKey = source.QSTASH_CURRENT_SIGNING_KEY?.trim();
   const nextKey = source.QSTASH_NEXT_SIGNING_KEY?.trim();
   const metricsUrl = source.QSTASH_METRICS_URL?.trim();
+  const token = source.QSTASH_TOKEN?.trim();
   const QSTASH_METRICS = currentKey && nextKey && metricsUrl
-    ? { url: new URL(metricsUrl).href, currentKey, nextKey }
+    ? { url: new URL(metricsUrl).href, currentKey, nextKey, ...(token ? { token } : {}) }
     : null;
 
   if (QSTASH_METRICS && (new URL(QSTASH_METRICS.url).pathname !== "/internal/metrics/drain" ||

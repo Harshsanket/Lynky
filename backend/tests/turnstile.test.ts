@@ -146,3 +146,20 @@ test("fails closed on siteverify outage when TURNSTILE_FAILURE_MODE=closed", asy
     env.TURNSTILE_FAILURE_MODE = original;
   }
 });
+
+test("Siteverify reuses its pool while each verification has a separate deadline", async () => {
+  const calls: Array<RequestInit & { dispatcher?: unknown }> = [];
+  const fetchImpl: typeof fetch = async (_url, init) => {
+    assert.ok(init);
+    calls.push(init);
+    return Response.json({ success: true, action: "shorten", hostname: "lynky.example" });
+  };
+  for (const token of ["first", "second"]) {
+    assert.deepEqual(await verifyTurnstileToken({ token, fetchImpl }), { verified: true });
+  }
+  assert.ok(calls[0]?.dispatcher);
+  assert.equal(calls[0].dispatcher, calls[1]?.dispatcher);
+  assert.equal(calls[0].redirect, "error");
+  assert.ok(calls[0].signal);
+  assert.notEqual(calls[0].signal, calls[1]?.signal);
+});

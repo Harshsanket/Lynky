@@ -1,5 +1,6 @@
 import express from "express";
 import { Receiver } from "@upstash/qstash";
+import { sampleProductionRuntime } from "../service/telemetry.service.js";
 import { env } from "../src/config/env.js";
 import { logWarn } from "../service/logger.js";
 import { runMetricsMaintenance } from "../service/metric-drain.service.js";
@@ -28,9 +29,18 @@ if (env.QSTASH_METRICS) {
       return;
     }
 
+    await sampleProductionRuntime();
     await checkRedisHeadroom().catch(() => logWarn("redis_quota_meter_unavailable"));
     try {
-      res.json(await runMetricsMaintenance());
+      const result = await runMetricsMaintenance();
+      // Without a publisher, let the signed delivery retry instead of silently
+      // waiting an hour. A quota pause is intentional and should not spin.
+      if (result.busy || (result.mayHaveMore && !result.continuationScheduled)) {
+        res.setHeader("Retry-After", "30");
+        res.status(503).json(result);
+        return;
+      }
+      res.json(result);
     } catch {
       logWarn("metrics_maintenance_failed");
       res.setHeader("Retry-After", "30");

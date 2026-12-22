@@ -1,14 +1,17 @@
 import { monitorEventLoopDelay } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
+import { runInBackground } from "../src/utils/background.js";
+import { connectDatabase } from "../database/index.database.js";
 import { env } from "../src/config/env.js";
 import { MetricsMinute } from "../models/metrics.models.js";
 import { logWarn } from "./logger.js";
 import { recordMonthlyMetrics } from "./monthly-metrics.service.js";
 
 /**
- * Development-only process telemetry for the §21 load runs.
+ * Continuous process telemetry for development load runs.
  *
- * `monitorEventLoopDelay` is enabled only when `SERVER_STAGE_TIMINGS=1`, so a
- * normal production process never pays for the histogram or the sampler.
+ * `monitorEventLoopDelay` is enabled only when `SERVER_STAGE_TIMINGS=1`, so production
+ * samples use short windows during traffic or signed maintenance.
  */
 const histogram = env.SERVER_STAGE_TIMINGS
   ? monitorEventLoopDelay({ resolution: 5 })
@@ -33,16 +36,17 @@ const nanosecondsToMs = (value: number): number =>
   round(value / 1_000_000);
 
 export const readRuntimeTelemetry = (
-  options: { reset?: boolean } = {}
+  options: { reset?: boolean } = {},
+  source = histogram
 ): RuntimeTelemetry => {
   const memory = process.memoryUsage();
   const reset = options.reset ?? true;
 
-  const lag = histogram
+  const lag = source
     ? {
-        eventLoopLagP50Ms: nanosecondsToMs(histogram.percentile(50)),
-        eventLoopLagP99Ms: nanosecondsToMs(histogram.percentile(99)),
-        eventLoopLagMaxMs: nanosecondsToMs(histogram.max),
+        eventLoopLagP50Ms: nanosecondsToMs(source.percentile(50)),
+        eventLoopLagP99Ms: nanosecondsToMs(source.percentile(99)),
+        eventLoopLagMaxMs: nanosecondsToMs(source.max),
       }
     : {
         eventLoopLagP50Ms: 0,
@@ -50,8 +54,8 @@ export const readRuntimeTelemetry = (
         eventLoopLagMaxMs: 0,
       };
 
-  if (histogram && reset) {
-    histogram.reset();
+  if (source && reset) {
+    source.reset();
   }
 
   return {
@@ -66,16 +70,23 @@ const TELEMETRY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Persist one sample into the existing minute rollup collection. */
 export const recordTelemetrySample = async (): Promise<void> => {
-  if (!env.SERVER_STAGE_TIMINGS) {
-    return;
+  if (!env.SERVER_STAGE_TIMINGS && !env.isProduction) return;
+  const active = histogram ?? monitorEventLoopDelay({ resolution: 5 });
+  try {
+    if (!histogram) {
+      active.enable();
+      await delay(250);
+    }
+  } finally {
+    if (!histogram) active.disable();
   }
-
-  const sample = readRuntimeTelemetry({ reset: true });
+  const sample = readRuntimeTelemetry({ reset: true }, active);
   const windowStart = new Date(
     Math.floor(Date.now() / MINUTE_MS) * MINUTE_MS
   );
 
   try {
+    if (env.isProduction) await connectDatabase();
     const peaks = {
       eventLoopLagP99Ms: sample.eventLoopLagP99Ms,
       eventLoopLagMaxMs: sample.eventLoopLagMaxMs,
@@ -85,7 +96,8 @@ export const recordTelemetrySample = async (): Promise<void> => {
     await MetricsMinute.findOneAndUpdate(
       { windowStart, route: "__telemetry__" },
       {
-        $set: peaks,
+        $max: peaks,
+        $inc: { sampleCount: 1 },
         $setOnInsert: {
           expireAt: new Date(Date.now() + TELEMETRY_TTL_MS),
         },
@@ -99,6 +111,24 @@ export const recordTelemetrySample = async (): Promise<void> => {
       message: (error as Error)?.message ?? String(error),
     });
   }
+};
+
+// Serverless instances can freeze between requests. Never measure that idle time.
+let sampledMinute = -1;
+let pendingSample: Promise<void> | undefined;
+export const scheduleRuntimeSample = (): void => {
+  if (!env.isProduction || pendingSample || sampledMinute === Math.floor(Date.now() / MINUTE_MS)) return;
+  runInBackground(sampleProductionRuntime, { event: "runtime_sampling_failed", maxAttempts: 1 });
+};
+
+export const sampleProductionRuntime = async (): Promise<void> => {
+  if (!env.isProduction) return;
+  if (pendingSample) return pendingSample;
+  const minute = Math.floor(Date.now() / MINUTE_MS);
+  if (sampledMinute === minute) return;
+  sampledMinute = minute;
+  pendingSample = recordTelemetrySample().finally(() => { pendingSample = undefined; });
+  return pendingSample;
 };
 
 export const startTelemetrySampler = (): void => {

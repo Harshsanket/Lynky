@@ -1,3 +1,4 @@
+import { Pool } from "undici";
 import { env } from "../src/config/env.js";
 import { logWarn } from "./logger.js";
 import { PublicError } from "./public-error.service.js";
@@ -7,6 +8,16 @@ export const TURNSTILE_VERIFY_URL =
 export const TURNSTILE_ACTION = "shorten";
 export const REDIRECT_TURNSTILE_ACTION = "redirect";
 const SITEVERIFY_TIMEOUT_MS = 4000;
+
+// Reuse TLS connections across requests on a warm instance. Bound socket
+// count and queue time without changing the deadline or retrying tokens.
+let siteverifyPool: Pool | undefined;
+const getSiteverifyPool = () => siteverifyPool ??= new Pool(new URL(TURNSTILE_VERIFY_URL).origin, {
+  connections: 16,
+  keepAliveTimeout: 30_000,
+  keepAliveMaxTimeout: 60_000,
+  connectTimeout: SITEVERIFY_TIMEOUT_MS,
+});
 
 export class TurnstileVerificationError extends PublicError {
   readonly statusCode: number;
@@ -88,14 +99,18 @@ export const verifyTurnstileToken = async ({
       body.set("remoteip", remoteIp);
     }
 
-    const response = await fetchImpl(TURNSTILE_VERIFY_URL, {
+    const options: RequestInit & { dispatcher: Pool } = {
+      dispatcher: getSiteverifyPool(),
+      redirect: "error",
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       signal: AbortSignal.timeout(SITEVERIFY_TIMEOUT_MS),
       body,
-    });
+    };
+    const response = await fetchImpl(TURNSTILE_VERIFY_URL, options);
 
     if (!response.ok) {
+      await response.body?.cancel();
       throw new Error(`siteverify HTTP ${response.status}`);
     }
 

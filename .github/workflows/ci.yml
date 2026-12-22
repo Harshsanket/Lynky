@@ -5,12 +5,15 @@ on:
     branches:
       - main
   pull_request:
+  deployment_status:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   backend:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
 
     defaults:
@@ -34,8 +37,35 @@ jobs:
       - name: Compile config artifacts
         run: npm run config:compile
 
-      - name: Run tests
-        run: npm test
+      - name: Start disposable MongoDB replica set
+        run: |
+          docker run -d --name lynky-test-mongo -p 127.0.0.1:27017:27017 mongo:8.0 --replSet rs0 --bind_ip_all
+          timeout 60 bash -c 'until docker exec lynky-test-mongo mongosh --quiet --eval "db.adminCommand({ping:1})"; do sleep 1; done'
+          docker exec lynky-test-mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})'
+          timeout 60 bash -c 'until docker exec lynky-test-mongo mongosh --quiet --eval "quit(db.hello().isWritablePrimary ? 0 : 1)"; do sleep 1; done'
+          echo "TEST_MONGODB_URI=mongodb://127.0.0.1:27017/lynky-test?replicaSet=rs0" >> "$GITHUB_ENV"
+
+      - name: Run tests against MongoDB
+        run: node --import tsx --import ./tests/fixtures/turnstile-env.ts --test --test-concurrency=1 tests/*.test.ts
+
+      - name: Verify signed drains, backlog retries and Redis recovery
+        run: |
+          docker run -d --name lynky-test-redis -p 127.0.0.1:6379:6379 redis:7-alpine
+          timeout 30 bash -c 'until docker exec lynky-test-redis redis-cli ping | grep -q PONG; do sleep 1; done'
+          TEST_MONGODB_URI="mongodb://127.0.0.1:27017/lynky_fixture_stream?replicaSet=rs0" \
+            TEST_REDIS_URL="redis://127.0.0.1:6379/11" \
+            node --import tsx tests/fixtures/verify-orders.mjs --stream-capacity
+
+      - name: Verify cold and cached redirects
+        run: npm run bench:redirect
+        env:
+          BENCH_REDIRECT_P95_MS: "500"
+
+      - name: Test passkey enrollment and dashboard in Chromium
+        run: |
+          npm ci --prefix ../frontend
+          (cd ../frontend && npx playwright install --with-deps chromium)
+          (cd ../frontend && ../backend/node_modules/.bin/tsx --test tests/sysadmin.browser.test.mjs)
 
       - name: Typecheck tests
         run: npx tsc -p tsconfig.json --noEmit
@@ -44,6 +74,7 @@ jobs:
         run: npm run build
 
   frontend:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
 
     env:
@@ -71,8 +102,40 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Run frontend unit and browser tests
+        run: |
+          npm test
+          npx playwright install --with-deps chromium
+          node --test --test-timeout=60000 tests/turnstile.browser.test.mjs
+
       - name: Lint
         run: npm run lint
 
       - name: Build
         run: npm run build
+
+  deployment-health:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'deployment_status' &&
+       github.event.deployment_status.state == 'success' &&
+       (github.event.deployment.production_environment || startsWith(github.event.deployment.environment, 'Production')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      LYNKY_FRONTEND_URL: ${{ vars.LYNKY_FRONTEND_URL || 'https://lynky-hs.vercel.app' }}
+      LYNKY_BACKEND_URL: ${{ vars.LYNKY_BACKEND_URL || 'https://short-lynky-hs.vercel.app' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check production services after both projects settle
+        run: |
+          for attempt in 1 2 3; do
+            if node frontend/scripts/check-deployment.mjs; then exit 0; fi
+            if [ "$attempt" -lt 3 ]; then sleep 30; fi
+          done
+          exit 1

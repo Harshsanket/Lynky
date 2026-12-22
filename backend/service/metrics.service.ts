@@ -1,3 +1,4 @@
+import { CACHE_METRIC_FIELDS } from "./cache-metric-fields.js";
 import { randomUUID } from "node:crypto";
 import mongoose, { type ClientSession } from "mongoose";
 import type { Request, Response } from "express";
@@ -8,9 +9,10 @@ import {
   MetricsMinute,
 } from "../models/metrics.models.js";
 import { getRequestContext } from "./request-context.service.js";
-import { getCacheStore, type RecordMinuteMetricsInput } from "./redis.client.js";
+import { METRIC_STREAM_CAPACITY, getCacheStore, type RecordMinuteMetricsInput } from "./redis.client.js";
 import { deliverCounterBatch } from "./counter-batch.service.js";
 import { flushDueClicks } from "./click-accounting.service.js";
+import { scheduleRuntimeSample } from "./telemetry.service.js";
 import { env } from "../src/config/env.js";
 import { enqueueMetricEvent } from "./metric-stream.service.js";
 import { isMetricsPaused } from "./redis-quota.service.js";
@@ -26,6 +28,12 @@ import {
 
 export interface RequestMetricFields {
   cacheHit: number;
+  runtimeLookups: number;
+  runtimeHits: number;
+  redisLookups: number;
+  redisHits: number;
+  mongoResolutions: number;
+  cacheFallbacks: number;
   authFailures: number;
   shortCodeExhausted: number;
   linksGenerated: number;
@@ -35,6 +43,12 @@ export interface RequestMetricFields {
 
 export const emptyRequestMetrics = (): RequestMetricFields => ({
   cacheHit: 0,
+  runtimeLookups: 0,
+  runtimeHits: 0,
+  redisLookups: 0,
+  redisHits: 0,
+  mongoResolutions: 0,
+  cacheFallbacks: 0,
   authFailures: 0,
   shortCodeExhausted: 0,
   linksGenerated: 0,
@@ -405,8 +419,11 @@ export const metricsMiddleware = (
   next: () => void
 ): void => {
   res.locals.metrics = emptyRequestMetrics();
+  // Sample traffic without opening MongoDB for a cache-only instance.
+  if (mongoose.connection.readyState === 1) scheduleRuntimeSample();
 
   res.on("finish", () => {
+    if (mongoose.connection.readyState === 1) scheduleRuntimeSample();
     runInBackground(
       () => recordRequestMetrics(req, res),
       {
@@ -420,68 +437,64 @@ export const metricsMiddleware = (
   next();
 };
 
-export interface DashboardMetrics {
-  monthlyMetrics: Awaited<ReturnType<typeof getMonthlyMetrics>>;
-  stats: Awaited<ReturnType<typeof getRolledUpStatsSnapshot>>;
-  hourly: Array<Record<string, any>>;
-  daily: Array<Record<string, any>>;
-  latestMinute: Record<string, any> | null;
-  telemetry: Array<Record<string, any>>;
-  errors: Array<Record<string, any>>;
-  cache: {
-    cacheHit: number;
-  };
-  shortCodeExhausted: number;
-}
+const readQueue = async () => {
+  if (env.METRICS_MODE !== "stream" || isMetricsPaused()) return null;
+  try {
+    const { pending, oldestId } = await getCacheStore().metricQueueState();
+    return {
+      pending,
+      capacity: METRIC_STREAM_CAPACITY,
+      checkedAt: new Date().toISOString(),
+      oldestAt: oldestId ? new Date(Number(oldestId.split("-")[0])).toISOString() : null,
+    };
+  } catch {
+    logWarn("metrics_queue_read_failed");
+    return null;
+  }
+};
 
-export const getDashboardMetrics = async (): Promise<DashboardMetrics> => {
+const measureDatabaseLatency = async () => {
+  const region = process.env.VERCEL_REGION || "local";
+  const db = mongoose.connection.db;
+  if (!db) return { region, pingMs: null };
+  const start = performance.now();
+  try {
+    await db.command({ ping: 1 }, { timeoutMS: 1000 });
+    return { region, pingMs: Math.round((performance.now() - start) * 10) / 10 };
+  } catch {
+    return { region, pingMs: null };
+  }
+};
+
+export const getDashboardMetrics = async () => {
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
   if (env.METRICS_MODE === "legacy" && !isMetricsPaused()) await flushOldMetrics();
 
-  const [monthlyMetrics, stats, hourly, daily, latestMinute, telemetry, errors] = await Promise.all([
+  const [monthlyMetrics, stats, totals, telemetry, queue, database] = await Promise.all([
     getMonthlyMetrics(),
     getRolledUpStatsSnapshot(),
-    MetricsHour.find({
-      windowStart: { $gte: since },
-    })
-      .sort({ windowStart: -1 })
-      .limit(500)
-      .lean(),
-    MetricsDaily.find({})
-      .sort({ windowStart: -1 })
-      .limit(30)
-      .lean(),
-    MetricsMinute.findOne({})
-      .sort({ windowStart: -1 })
-      .lean(),
-    MetricsMinute.find({
-      route: "__telemetry__",
-      windowStart: { $gte: since },
-    })
-      .select({ _id: 0, windowStart: 1, eventLoopLagP99Ms: 1, rssMb: 1 })
-      .sort({ windowStart: 1 })
-      .lean(),
-    listErrors(100),
+    MetricsMinute.aggregate<RequestMetricFields>([
+      { $match: { windowStart: { $gte: since }, route: { $ne: "__telemetry__" } } },
+      { $group: { _id: null,
+        ...Object.fromEntries(CACHE_METRIC_FIELDS.map(field => [field, { $sum: `$${field}` }])),
+        shortCodeExhausted: { $sum: "$shortCodeExhausted" } } },
+    ]),
+    MetricsMinute.find({ route: "__telemetry__", windowStart: { $gte: since } })
+      .select({ _id: 0, windowStart: 1, eventLoopLagP99Ms: 1, rssMb: 1, sampleCount: 1 })
+      .sort({ windowStart: 1 }).lean(),
+    readQueue(),
+    measureDatabaseLatency(),
   ]);
-
-  const cache = { cacheHit: hourly.reduce((sum, entry) => sum + (entry.cacheHit ?? 0), 0) };
-  const shortCodeExhausted = hourly.reduce(
-    (sum, entry) => sum + (entry.shortCodeExhausted ?? 0),
-    0
-  );
-
   return {
-    monthlyMetrics,
-    stats,
-    hourly,
-    daily,
-    latestMinute,
-    telemetry,
-    errors,
-    cache,
-    shortCodeExhausted,
+    monthlyMetrics, stats, telemetry, database, queue,
+    awaitingFirstSample: env.isProduction && telemetry.length === 0,
+    mode: env.METRICS_MODE, paused: isMetricsPaused(),
+    cache: Object.fromEntries(CACHE_METRIC_FIELDS.map(field => [field, totals[0]?.[field] ?? 0])) as Record<typeof CACHE_METRIC_FIELDS[number], number>,
+    shortCodeExhausted: totals[0]?.shortCodeExhausted ?? 0,
   };
 };
+
+export type DashboardMetrics = Awaited<ReturnType<typeof getDashboardMetrics>>;
 
 export const listErrors = async (limit = 100) =>
   ErrorLog.find({})

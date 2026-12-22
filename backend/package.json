@@ -17,6 +17,7 @@
     "trackers:fetch": "node scripts/fetch-trackers.mjs",
     "config:validate": "tsx scripts/config/validate.ts",
     "config:compile": "tsx scripts/config/compile.ts",
+    "bench:redirect": "node --import tsx --test tests/redirect-probe.integration.test.mjs",
     "bench:load": "tsx bench/load-10m.mjs",
     "sysadmin:setup": "tsx scripts/setup-sysadmin.ts"
   },
@@ -33,7 +34,8 @@
     "helmet": "^8.3.0",
     "ipaddr.js": "^2.5.0",
     "mongoose": "^9.12.1",
-    "tldts": "^7.4.19"
+    "tldts": "^7.4.19",
+    "undici": "^7.30.5"
   },
   "devDependencies": {
     "@types/cookie-parser": "^1.4.10",

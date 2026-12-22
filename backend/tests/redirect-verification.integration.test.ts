@@ -24,6 +24,7 @@ Object.assign(process.env, {
   UPSTASH_REDIS_REST_URL: "https://redis.example",
   UPSTASH_REDIS_REST_TOKEN: "fixture-redis-token",
   CLICK_STORAGE_MODE: "hybrid",
+  CLICK_FLUSH_EVERY_N: "1000",
 });
 
 const { env } = await import("../src/config/env.js");
@@ -133,8 +134,30 @@ test("production releases a hot destination only after verifying the redirect to
     assert.equal(unverified.headers.get("cache-control"), "no-store");
     assert.deepEqual(await unverified.json(), { success: true, data: { url: destination } });
     assert.equal(verifier.mock.callCount(), 6);
+
+    // Exercise the real loopback HTTP path using a hot destination.
+    const durations: number[] = [];
+    for (const method of [...Array<string>(12).fill("GET"), "HEAD"]) {
+      const started = performance.now();
+      const visit = await httpRequest(endpoint, { method, headers: trustedHeaders, redirect: "manual" });
+      durations.push(performance.now() - started);
+      assert.equal(visit.status, 302);
+      assert.equal(visit.headers.get("location"), destination);
+      assert.equal(visit.headers.get("cache-control"), "no-store");
+    }
+    const p90 = durations.sort((a, b) => a - b)[Math.floor(durations.length * 0.9)]!;
+    assert.ok(p90 < 150, `hot loopback redirect p90 was ${p90} ms`);
   } finally {
     env.TURNSTILE_REDIRECT_ENABLED = true;
     env.TURNSTILE_REDIRECT_SECRET_KEY = redirectSecret;
+  }
+
+  for (const token of ["rejected", "accepted"]) {
+    const visit = await httpRequest(endpoint, {
+      method: "POST", headers: trustedHeaders, redirect: "manual",
+      body: new URLSearchParams({ turnstileToken: token }),
+    });
+    assert.equal(visit.status, token === "accepted" ? 303 : 403);
+    assert.equal(visit.headers.get("location"), token === "accepted" ? destination : null);
   }
 });

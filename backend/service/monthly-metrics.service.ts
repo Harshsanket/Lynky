@@ -1,3 +1,4 @@
+import { CACHE_METRIC_FIELDS } from "./cache-metric-fields.js";
 import type { ClientSession } from "mongoose";
 import { MetricsMonthly } from "../models/metrics.models.js";
 import type { IMonthlyMetricRollup } from "../models/metrics.models.js";
@@ -11,7 +12,7 @@ const HISTORICAL_FIELDS = [
 ] as const;
 const ACTIVE_ROUTE_FIELDS = [
   "status4xx", "status5xx", "status429",
-  "cacheHit",
+  ...CACHE_METRIC_FIELDS,
   "authFailures", "shortCodeExhausted",
 ] as const;
 

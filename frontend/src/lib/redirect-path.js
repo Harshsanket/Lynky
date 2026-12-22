@@ -11,6 +11,27 @@ export function readRedirectCode(pathname) {
     return null;
   }
 
-  const code = /^\/([0-9A-Za-z]{1,64})\/?$/.exec(path)?.[1];
+  const code = publicPath.exec(path)?.[1];
   return code && !siteRoutes.has(code.toLowerCase()) ? code : null;
+}
+
+export const codePattern = '[0-9A-Za-z]{1,64}';
+const publicPath = new RegExp('^/(' + codePattern + ')/?$');
+const resolver = new RegExp('^/api/v1/r/(' + codePattern + ')/?$');
+export const readResolverCode = path => resolver.exec(path)?.[1];
+export const resolverPath = code => '/api/v1/r/' + encodeURIComponent(code);
+
+export function shortLinkTarget(pathname, method, verify) {
+  if (method !== 'GET' && method !== 'HEAD') return null;
+  const code = readRedirectCode(pathname);
+  return code ? (verify ? '/redirect.html' : resolverPath(code)) : null;
+}
+
+export function shortLinkRewrites() {
+  const reserved = [...siteRoutes].map(name =>
+    name.replace(/[a-z]/g, c => '[' + c.toUpperCase() + c + ']')).join('|');
+  return [
+    { source: '/(' + reserved + ')(/?)', destination: '/index.html' },
+    { source: '/(' + codePattern + ')(/?)', destination: '/redirect.html' },
+  ];
 }

@@ -210,7 +210,9 @@ test('Sysadmin enrolls a passkey, rotates sessions, and recovers once with the P
   assert.ok((await primary.page.locator('main h2').allTextContents()).indexOf('API keys') <
     (await primary.page.locator('main h2').allTextContents()).indexOf('Link, error, and runtime metrics'));
   await primary.page.getByText('Mumbai production and Docker · client time to first byte').waitFor();
+  await primary.page.getByRole('button', { name: 'Load recent errors' }).click();
   const errors = primary.page.getByRole('region', { name: 'Recent errors' });
+  await errors.waitFor();
   assert.equal(await errors.locator('tbody tr').count(), 8);
   const scroll = await errors.evaluate((element) => {
     const rows = [...element.querySelectorAll('tbody tr')];
