@@ -43,7 +43,7 @@ jobs:
             --gzip
 
       - name: Upload the backup artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: lynky-backup-${{ github.run_id }}
           path: backup/*.archive.gz
