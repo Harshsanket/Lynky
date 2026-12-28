@@ -37,6 +37,8 @@ test("env-loader parses Turnstile settings and defaults failure mode to open", (
     ...baseEnv,
     ...scopedTrafficEnv,
     NODE_ENV: "production",
+    INTERNAL_PROXY_SECRET: "fixture-proxy-secret",
+    PUBLIC_URL: "https://lynky.example",
     FRONTEND_URL: "https://lynky.example",
     UPSTASH_REDIS_REST_URL: "https://upstash.example",
     UPSTASH_REDIS_REST_TOKEN: "token",

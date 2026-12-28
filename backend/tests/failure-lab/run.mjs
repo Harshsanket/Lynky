@@ -61,7 +61,7 @@ if (suite === "load") {
   const backendTests = (await readdir("tests")).filter((name) => name.endsWith(".test.ts")).map((name) => "tests/" + name);
   const stages = [
     () => fixture("--failure-matrix", "failure_matrix", 14),
-    () => run(["--import", "tsx", "--test", ...backendTests, "../frontend/src/lib/deployment-config.test.js"],
+    () => run(["--import", "tsx", "--import", "./tests/fixtures/turnstile-env.ts", "--test", "--test-concurrency=1", ...backendTests, "../frontend/src/lib/deployment-config.test.js"],
       { TEST_MONGODB_URI: uri("lynky_lab_guard_tests") }),
     () => fixture("--stream-capacity", "stream_recovery", 15),
   ];

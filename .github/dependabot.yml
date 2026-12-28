@@ -18,6 +18,12 @@ updates:
       compatible-updates:
         update-types: ["minor", "patch"]
 
+  - package-ecosystem: docker
+    directory: /backend/tests/failure-lab
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
   - package-ecosystem: github-actions
     directory: /
     schedule:

@@ -17,18 +17,22 @@ services:
     networks:
       - lab
   mongo:
-    image: mongo:8.0
+    build:
+      context: .
+      dockerfile: mongo.Dockerfile
     network_mode: service:runner
     command: ["mongod", "--bind_ip", "127.0.0.1", "--replSet", "lynkyLab", "--setParameter", "enableTestCommands=1"]
     tmpfs:
-      - /data/db
-      - /data/configdb
+      - /data/db:uid=1000,gid=1000
+      - /data/configdb:uid=1000,gid=1000
   redis:
-    image: redis:7-alpine
+    build:
+      context: .
+      dockerfile: redis.Dockerfile
     network_mode: service:runner
     command: ["redis-server", "--bind", "127.0.0.1", "--save", "", "--appendonly", "no"]
     tmpfs:
-      - /data
+      - /data:mode=1777
 networks:
   lab:
     internal: true

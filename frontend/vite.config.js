@@ -1,9 +1,10 @@
+import process from 'node:process'
 import { Buffer } from 'node:buffer'
 import { defineConfig, loadEnv } from 'vite'
 import { pageFile, pageMetadataPlugin } from './scripts/page-html.mjs'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
-import { TURNSTILE_SCRIPT_ID, TURNSTILE_SCRIPT_SRC } from './src/lib/turnstile.js'
+import { TURNSTILE_SCRIPT_SRC } from './src/lib/turnstile.js'
 import { proxyRequest } from './src/server/proxy.js'
 import { redirectDocument } from './src/lib/redirect-failure.js'
 import { shortLinkTarget, readResolverCode } from './src/lib/redirect-path.js'
@@ -47,6 +48,10 @@ export default defineConfig(({ mode }) => {
   const shortOrigin = publicOrigin(env.VITE_SHORT_URL, 'VITE_SHORT_URL')
   const siteOrigin = publicOrigin(env.VITE_SITE_URL || shortOrigin, 'VITE_SITE_URL')
   const apiUrl = new URL(env.VITE_API_URL, siteOrigin)
+  if (process.env.VERCEL_ENV === 'production' &&
+      [apiUrl.origin, siteOrigin, shortOrigin].some(origin => !origin.startsWith('https://'))) {
+    throw new Error('Production API, site and short-link origins must use HTTPS')
+  }
   const useLocalApiProxy = apiUrl.origin !== siteOrigin &&
     ['localhost', '127.0.0.1', '[::1]'].includes(apiUrl.hostname)
 
@@ -103,29 +108,19 @@ export default defineConfig(({ mode }) => {
       {
         name: 'lynky-short-link-page',
         transformIndexHtml(_html, ctx) {
-          const attrs = { id: TURNSTILE_SCRIPT_ID, src: TURNSTILE_SCRIPT_SRC, async: true, fetchpriority: 'high' }
-          if (ctx.path !== '/redirect.html') {
-            // The SPA shares one document. Only start Cloudflare on protected pages.
-            const paths = []
+          const paths = []
+          if (ctx.path === '/redirect.html') {
+            if (env.VITE_TURNSTILE_REDIRECT_ENABLED.trim() === 'true') paths.push('*')
+          } else {
             if (env.VITE_TURNSTILE_HOME_ENABLED.trim() === 'true') paths.push('/')
             if (env.VITE_TURNSTILE_SYSADMIN_ENABLED.trim() === 'true') paths.push('/sysadmin/recover')
-            if (!paths.length) return
-            return [{
-              tag: 'script',
-              injectTo: 'head-prepend',
-              children: `if (${JSON.stringify(paths)}.includes(location.pathname.replace(/\\/$/, '') || '/')) {
-                const script = document.createElement('script');
-                Object.assign(script, ${JSON.stringify(attrs)}, { fetchPriority: 'high' });
-                script.onerror = () => script.remove();
-                document.head.appendChild(script);
-              }`,
-            }]
           }
-          if (env.VITE_TURNSTILE_REDIRECT_ENABLED.trim() !== 'true') return
-          return [
-            { tag: 'link', attrs: { rel: 'preconnect', href: new URL(TURNSTILE_SCRIPT_SRC).origin }, injectTo: 'head-prepend' },
-            { tag: 'script', attrs: { ...attrs, onerror: 'this.remove()' }, injectTo: 'head-prepend' },
-          ]
+          if (!paths.length) return
+          return [{
+            tag: 'script',
+            attrs: { src: '/start-verification.js', 'data-paths': paths.join(' '), 'data-widget': TURNSTILE_SCRIPT_SRC },
+            injectTo: 'head-prepend',
+          }]
         },
         configureServer(server) {
           server.middlewares.use(rewriteRedirect(true))

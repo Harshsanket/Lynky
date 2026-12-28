@@ -18,7 +18,7 @@ import { logError, logInfo } from "../service/logger.js";
  * Refusing to start makes the regression loud instead of quiet.
  */
 const runValidatorSmokeTest = (): void => {
-  const okUrl = validateUrl("https://example.com/smoke");
+  const okUrl = validateUrl("https://example.com/smoke", { checkBlocklists: false });
 
   if (okUrl.hostname !== "example.com") {
     throw new Error(

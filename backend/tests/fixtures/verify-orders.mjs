@@ -49,6 +49,7 @@ Object.assign(process.env, {
   TURNSTILE_REDIRECT_SECRET_KEY: redirectSecret,
   TURNSTILE_HOSTNAMES: "lynky-fixture.example",
   SYSADMIN_RECOVERY_PEPPER: "",
+  WEB_CREATE_PER_IP: "150000", WEB_CREATE_PER_MINUTE: "150000",
   API_RATE_LIMIT_PER_HOUR: mixedLoad ? "20000" : String(count + 1000),
   API_RATE_LIMIT_PER_15_MIN: mixedLoad ? "20000" : String(count + 100),
   SYSADMIN_RATE_LIMIT_PER_HOUR: mixedLoad ? "300" : "60",
@@ -223,6 +224,7 @@ const trackMongoClient = () => fixtureMongoClients.add(mongoose.connection.getCl
 if (failureMatrix) mongoose.connection.on("connected", trackMongoClient);
 try {
   initializeEngines();
+  await mongoose.connect(mongo.href);
   await connectDatabase();
   const collections = await mongoose.connection.db.listCollections().toArray();
   for (const collection of collections) {
@@ -414,8 +416,12 @@ try {
 
     failRedis = true;
     assert.equal((await resolveLink(path)).status, 200);
-    // Public traffic accounting is best effort. Scoped API admission still fails closed.
-    assert.equal((await webCreate(destination("overload"))).status, 201);
+    // Shared creation limits must be available before consuming a challenge or writing a link.
+    const proofsBeforeDenial = verificationTokens.size;
+    const deniedWeb = await webCreate(destination("overload"));
+    assert.equal(deniedWeb.status, 503);
+    assert.equal(deniedWeb.headers.get("retry-after"), "15");
+    assert.equal(verificationTokens.size, proofsBeforeDenial);
     const blockedCreate = await shortcut(destination("scoped-overload"));
     assert.equal(blockedCreate.status, 503);
     assert.equal(blockedCreate.headers.get("retry-after"), "15");
@@ -431,6 +437,7 @@ try {
     failRuntimeCache = false;
     await flushBackgroundTasksForTests();
     await delay(30_100);
+    assert.equal((await webCreate(destination("overload"))).status, 201);
     assert.equal((await resolveLink(path)).status, 200);
     assert.equal(await drain().then((response) => response.status), 200);
     await flushBackgroundTasksForTests();

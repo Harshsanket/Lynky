@@ -46,10 +46,10 @@ const THANKS = [
     url: "https://phishing.army/",
   },
   {
-    name: "URLhaus / abuse.ch",
+    name: "HaGeZi Threat Intelligence",
     role: "blocklists",
-    note: "For the malicious URL hostfile screened at create time.",
-    url: "https://urlhaus.abuse.ch/",
+    note: "For the malicious domain list screened at create time.",
+    url: "https://github.com/hagezi/dns-blocklists",
   },
   {
     name: "Vercel",

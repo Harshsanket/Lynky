@@ -133,13 +133,15 @@ export const cacheRepeatedMissingRedirect = async (code: string): Promise<void> 
   await pending;
 };
 
-export const invalidateRuntimeRedirectHash = async (key: string): Promise<void> => {
-  if (env.REDIRECT_CACHE_MODE !== "runtime") return;
+export const invalidateRuntimeRedirectHash = async (key: string, strict = false): Promise<void> => {
+  if (env.REDIRECT_CACHE_MODE !== "runtime" && !strict) return;
   try {
     await Promise.all([negativePending.get(key), positivePending.get(key)]);
     await cache.expireTag(tag(key));
-  } catch {
+    if (strict) await cache.delete(key);
+  } catch (error) {
     onRuntimeError();
+    if (strict) throw error;
   }
 };
 

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { getCacheStore } from "../service/redis.client.js";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import type { NextFunction, Request, Response } from "express";
 import { env } from "../src/config/env.js";
@@ -121,7 +123,31 @@ const admitScopedBudget = async (
   }
 };
 
-/** Request caps apply only to the external API and Sysadmin. */
+// Reserve a per-client slot before charging the shared creation budget.
+// The Redis counter has a TTL and never stores raw client addresses.
+const admitWebCreate = async (req: Request, res: Response): Promise<boolean> => {
+  const client = createHash("sha256").update(ipKeyGenerator(getClientIp(req))).digest("hex");
+  const limits = [[client, env.WEB_CREATE_PER_IP], ["all", env.WEB_CREATE_PER_MINUTE]] as const;
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    if (env.isProduction && !canUseRedis()) throw new Error("Redis circuit open");
+    for (const [scope, limit] of limits) {
+      const { count, ttlMs } = await getCacheStore().incrByWithTtl("rl:web-create:" + scope, 1, 60);
+      if (!Number.isSafeInteger(count) || count < 1) throw new Error("Invalid rate counter");
+      if (count > limit) {
+        res.locals.skipRedisRequestMetrics = true;
+        res.setHeader("Retry-After", String(Math.max(1, Math.ceil(ttlMs / 1000))));
+        res.status(429).json({ success: false, message: rateLimitMessage });
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    res.locals.skipRedisRequestMetrics = true;
+    unavailable(res);
+    return false;
+  }
+};
 export const rateLimitMiddleware = async (
   req: Request, res: Response, next: NextFunction
 ): Promise<void> => {
@@ -129,6 +155,7 @@ export const rateLimitMiddleware = async (
   const route = path.replace(/\/$/, "");
   if (exemptPaths.has(route)) return next();
 
+  if (req.method === "POST" && route === "/api/v1/urls" && !await admitWebCreate(req, res)) return;
   const scope = trafficScope(path);
   const read = req.method === "GET" || req.method === "HEAD";
   const sessionLimit = scope === "sysadmin" && sessionLimits.get(`${read ? "GET" : req.method} ${route}`);

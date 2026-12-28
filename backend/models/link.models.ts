@@ -15,6 +15,7 @@ import mongoose, { Document, Schema } from "mongoose";
  */
 export interface ILink extends Document {
   codeHash: string;
+  disabledAt?: Date;
   /**
    * Legacy plaintext short code. Historical rows may retain this field, but
    * runtime lookups use `codeHash` only.
@@ -40,6 +41,7 @@ export const linkCodeHashFilter = (codeHash: string) => ({
 
 const linkSchema = new Schema<ILink>(
   {
+    disabledAt: Date,
     code: {
       type: String,
       trim: true,

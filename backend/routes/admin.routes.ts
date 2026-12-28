@@ -6,6 +6,7 @@ import {
   adminDashboardController,
   adminDeleteApiKeyController,
   adminDisableApiKeyController,
+  adminDisableLinkController,
   adminEnableApiKeyController,
   adminErrorsController,
   adminLogoutController,
@@ -51,6 +52,7 @@ router.get("/metrics/monthly", adminMonthlyMetricsController);
 router.post("/metrics/providers", adminProviderUsageController);
 router.get("/errors", adminErrorsController);
 router.get("/benchmark-report", adminBenchmarkReportController);
+router.post("/links/disable", adminDisableLinkController);
 router.get("/api-keys", adminApiKeysController);
 router.post("/api-keys", adminCreateApiKeyController);
 router.post(

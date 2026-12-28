@@ -102,3 +102,22 @@ test("Redis exhaustion preserves the weighted Sysadmin fallback and rejects API 
     assert.equal((await get("/api/v1/stats")).status, 200);
   });
 });
+
+test("anonymous web limits protect verification without consuming redirect capacity", async (t) => {
+  const { WEB_CREATE_PER_IP, WEB_CREATE_PER_MINUTE, isProduction } = env;
+  t.after(() => { Object.assign(env, { WEB_CREATE_PER_IP, WEB_CREATE_PER_MINUTE, isProduction }); });
+  env.isProduction = false;
+  for (const [ip, total] of [[2, 20], [20, 2]] as const) {
+    setCacheStoreForTests(new MemoryCacheStore());
+    env.WEB_CREATE_PER_IP = ip;
+    env.WEB_CREATE_PER_MINUTE = total;
+    await withLimiter(async (request) => {
+      assert.equal((await request("/api/v1/urls", "POST")).status, 200);
+      assert.equal((await request("/api/v1/urls", "POST")).status, 200);
+      const blocked = await request("/API/v1/urls/", "POST");
+      assert.equal(blocked.status, 429);
+      assert.ok(Number(blocked.headers.get("retry-after")) > 0);
+      assert.equal((await request("/api/v1/r/Abc1")).status, 200);
+    });
+  }
+});

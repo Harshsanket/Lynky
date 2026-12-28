@@ -6,12 +6,109 @@ on:
       - main
   pull_request:
   deployment_status:
+  schedule:
+    - cron: "27 4 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  audit:
+    if: github.event_name != 'deployment_status'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [backend, frontend]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.24.0"
+      - run: npm audit --package-lock-only --ignore-scripts --include=dev --include=optional
+        working-directory: ${{ matrix.app }}
+
+  scan-images:
+    if: github.event_name != 'deployment_status'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and check disposable test images
+        env:
+          GRYPE_CHECK_FOR_APP_UPDATE: "false"
+        run: |
+          curl -fsSL --proto '=https' --retry 3 https://github.com/anchore/grype/releases/download/v0.124.0/grype_0.124.0_linux_amd64.tar.gz -o "$RUNNER_TEMP/grype.tgz"
+          echo "eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe  $RUNNER_TEMP/grype.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/grype.tgz" -C "$RUNNER_TEMP" grype
+          lab=backend/tests/failure-lab
+          docker build -t lynky-test-node -f "$lab/Dockerfile" .
+          docker build -t lynky-test-mongo - < "$lab/mongo.Dockerfile"
+          docker build -t lynky-test-redis - < "$lab/redis.Dockerfile"
+          status=0
+          for service in node mongo redis; do
+            "$RUNNER_TEMP/grype" "docker:lynky-test-$service" --fail-on high || status=1
+          done
+          exit "$status"
+
+  refresh-feeds:
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: refresh-feeds
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.24.0"
+      - run: npm ci --ignore-scripts
+      - name: Check main branch feed age
+        run: |
+          node --input-type=commonjs <<'JS'
+          const { sources } = require("./config/blocklists/sources.json");
+          const oldest = Math.min(...sources.map(s => Date.parse(s.fetchedAt)));
+          if (!Number.isFinite(oldest) || Date.now() - oldest > 72 * 3600_000) {
+            console.log("::warning::Main branch screening feeds are stale. Review and deploy the validated update.");
+            require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, "**Screening feeds on main are overdue for review.**\n");
+          }
+          JS
+      - run: npm run blocklists:fetch
+      - run: npm run config:compile
+      - run: node --import tsx --import ./tests/fixtures/turnstile-env.ts --test tests/blocklist*.test.ts tests/url-validator.test.ts
+      - name: Prepare a validated feed update for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- config/blocklists
+          git commit -m "Refresh validated abuse screening feeds" -- config/blocklists
+          ref=refs/heads/automation/feeds
+          old=$(git ls-remote --heads origin "$ref" | cut -f1)
+          if [ -n "$old" ]; then
+            git fetch origin "$old"
+            # Replace only a single generated feed commit based on main.
+            test "$(git log -1 --format=%ae "$old")" = "$(git config user.email)"
+            test "$(git log -1 --format=%s "$old")" = "Refresh validated abuse screening feeds"
+            git -C .. diff --quiet "$old^" "$old" -- . ':(exclude)backend/config/blocklists/**'
+            git merge-base --is-ancestor "$old^" HEAD^
+          fi
+          git push --force-with-lease="$ref:$old" origin "HEAD:$ref"
+          echo "Review and merge [the refreshed feeds]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...automation/feeds)" >> "$GITHUB_STEP_SUMMARY"
+
   backend:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -22,27 +119,28 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "24.24.0"
           cache: npm
           cache-dependency-path: backend/package-lock.json
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Compile config artifacts
         run: npm run config:compile
 
       - name: Start disposable MongoDB replica set
         run: |
-          docker run -d --name lynky-test-mongo -p 127.0.0.1:27017:27017 mongo:8.0 --replSet rs0 --bind_ip_all
-          timeout 60 bash -c 'until docker exec lynky-test-mongo mongosh --quiet --eval "db.adminCommand({ping:1})"; do sleep 1; done'
-          docker exec lynky-test-mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})'
-          timeout 60 bash -c 'until docker exec lynky-test-mongo mongosh --quiet --eval "quit(db.hello().isWritablePrimary ? 0 : 1)"; do sleep 1; done'
+          docker build -t lynky-test-mongo - < tests/failure-lab/mongo.Dockerfile
+          docker run -d --name lynky-test-mongo -p 127.0.0.1:27017:27017 lynky-test-mongo mongod --replSet rs0 --bind_ip_all
+          node tests/fixtures/init-replica.mjs
           echo "TEST_MONGODB_URI=mongodb://127.0.0.1:27017/lynky-test?replicaSet=rs0" >> "$GITHUB_ENV"
 
       - name: Run tests against MongoDB
@@ -50,7 +148,8 @@ jobs:
 
       - name: Verify signed drains, backlog retries and Redis recovery
         run: |
-          docker run -d --name lynky-test-redis -p 127.0.0.1:6379:6379 redis:7-alpine
+          docker build -t lynky-test-redis - < tests/failure-lab/redis.Dockerfile
+          docker run -d --name lynky-test-redis -p 127.0.0.1:6379:6379 lynky-test-redis
           timeout 30 bash -c 'until docker exec lynky-test-redis redis-cli ping | grep -q PONG; do sleep 1; done'
           TEST_MONGODB_URI="mongodb://127.0.0.1:27017/lynky_fixture_stream?replicaSet=rs0" \
             TEST_REDIS_URL="redis://127.0.0.1:6379/11" \
@@ -63,7 +162,7 @@ jobs:
 
       - name: Test passkey enrollment and dashboard in Chromium
         run: |
-          npm ci --prefix ../frontend
+          npm ci --ignore-scripts --prefix ../frontend
           (cd ../frontend && npx playwright install --with-deps chromium)
           (cd ../frontend && ../backend/node_modules/.bin/tsx --test tests/sysadmin.browser.test.mjs)
 
@@ -90,17 +189,19 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "24.24.0"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Run frontend unit and browser tests
         run: |
@@ -126,12 +227,12 @@ jobs:
       LYNKY_FRONTEND_URL: ${{ vars.LYNKY_FRONTEND_URL || 'https://lynky-hs.vercel.app' }}
       LYNKY_BACKEND_URL: ${{ vars.LYNKY_BACKEND_URL || 'https://short-lynky-hs.vercel.app' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "24.24.0"
       - name: Check production services after both projects settle
         run: |
           for attempt in 1 2 3; do

@@ -57,6 +57,8 @@ export interface AppEnv {
   CONFIG_FULL_RUNTIME_VALIDATION: boolean;
   UPSTASH_REDIS_REST_URL: string | undefined;
   UPSTASH_REDIS_REST_TOKEN: string | undefined;
+  WEB_CREATE_PER_IP: number;
+  WEB_CREATE_PER_MINUTE: number;
   TRAFFIC_LIMITS: Record<"api" | "sysadmin", TrafficLimitConfig>;
   REDIRECT_EMERGENCY_RATE_LIMIT_PER_MIN: number;
   SYSADMIN_EMERGENCY_RATE_LIMIT_PER_MIN: number;
@@ -134,7 +136,7 @@ export const loadEnv = (
    * development.
    */
   if (
-    !source.NODE_ENV?.trim() &&
+    !isProductionNodeEnv(source.NODE_ENV) &&
     source.VERCEL_ENV?.trim().toLowerCase() === "production"
   ) {
     throw new Error(
@@ -353,7 +355,7 @@ export const loadEnv = (
   );
 
   const BLOCKLIST_FAILURE_MODE = (
-    source.BLOCKLIST_FAILURE_MODE ?? "open"
+    source.BLOCKLIST_FAILURE_MODE ?? "closed"
   )
     .trim()
     .toLowerCase();
@@ -588,6 +590,28 @@ export const loadEnv = (
   const INTERNAL_PROXY_SECRET =
     source.INTERNAL_PROXY_SECRET?.trim() || undefined;
 
+  if (isProduction) {
+    if (!INTERNAL_PROXY_SECRET) throw new Error("INTERNAL_PROXY_SECRET is required in production");
+    if (!FRONTEND_URL?.startsWith("https:") || !PUBLIC_URL.startsWith("https:")) {
+      throw new Error("FRONTEND_URL and PUBLIC_URL require HTTPS in production");
+    }
+    const options = new URLSearchParams(MONGODB_URI.split("?")[1] ?? "");
+    for (const [name, value] of options) {
+      const key = name.toLowerCase();
+      if ((["tls", "ssl"].includes(key) && value.toLowerCase() !== "true") ||
+          (["tlsinsecure", "tlsallowinvalidcertificates", "tlsallowinvalidhostnames"].includes(key)
+            && value.toLowerCase() !== "false")) {
+        throw new Error("MONGODB_URI requires verified TLS in production");
+      }
+    }
+    if ((TURNSTILE_HOME_ENABLED || TURNSTILE_SYSADMIN_ENABLED) && !TURNSTILE_SECRET_KEY) {
+      throw new Error("TURNSTILE_SECRET_KEY is required for the enabled verification flow");
+    }
+    if (TURNSTILE_REDIRECT_ENABLED && !TURNSTILE_REDIRECT_SECRET_KEY) {
+      throw new Error("TURNSTILE_REDIRECT_SECRET_KEY is required for redirect verification");
+    }
+  }
+
   const currentKey = source.QSTASH_CURRENT_SIGNING_KEY?.trim();
   const nextKey = source.QSTASH_NEXT_SIGNING_KEY?.trim();
   const metricsUrl = source.QSTASH_METRICS_URL?.trim();
@@ -652,10 +676,12 @@ export const loadEnv = (
 
   return {
     ALLOW_PRIVATE_SUFFIXES,
-    BLOCKLIST_FAILURE_MODE: BLOCKLIST_FAILURE_MODE as "open" | "closed",
+    BLOCKLIST_FAILURE_MODE: isProduction ? "closed" : BLOCKLIST_FAILURE_MODE as "open" | "closed",
     CONFIG_FULL_RUNTIME_VALIDATION,
     UPSTASH_REDIS_REST_URL,
     UPSTASH_REDIS_REST_TOKEN,
+    WEB_CREATE_PER_IP: integerSetting("WEB_CREATE_PER_IP", 30, { min: 1 }),
+    WEB_CREATE_PER_MINUTE: integerSetting("WEB_CREATE_PER_MINUTE", 300, { min: 1 }),
     TRAFFIC_LIMITS,
     REDIRECT_EMERGENCY_RATE_LIMIT_PER_MIN,
     SYSADMIN_EMERGENCY_RATE_LIMIT_PER_MIN,

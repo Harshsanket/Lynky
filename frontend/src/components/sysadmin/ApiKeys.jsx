@@ -128,7 +128,6 @@ export default function ApiKeys({ apiKeys, keysError, setKeysError, loadKeys, se
 
   const apiKeyMail = generatedSecret
     ? buildApiKeyMailto({
-        secret: generatedSecret.secret,
         apiBaseUrl: generatedSecret.apiBaseUrl,
         apiGuideUrl: `${SITE_URL}/api`,
         monthlyLimit: generatedSecret.monthlyLimit,
@@ -202,7 +201,7 @@ export default function ApiKeys({ apiKeys, keysError, setKeysError, loadKeys, se
                   href={apiKeyMail?.href ?? ""}
                   className="border border-border px-3 py-1.5 text-xs transition-colors hover:bg-bg-alt"
                 >
-                  Send by mail
+                  Email setup instructions
                 </a>
                 <button
                   type="button"

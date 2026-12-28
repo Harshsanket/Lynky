@@ -90,7 +90,7 @@ export const setCachedLink = async (
   code: string,
   link: CachedLink
 ): Promise<void> => {
-  const ttl = linkTtl(link.expiresAt, env.HOT_CACHE_TTL_SECONDS);
+  const ttl = linkTtl(link.expiresAt, Math.min(60, env.HOT_CACHE_TTL_SECONDS));
 
   if (ttl <= 0) {
     return;

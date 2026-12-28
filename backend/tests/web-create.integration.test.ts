@@ -107,6 +107,8 @@ test("the verified frontend can create a link", { skip: !mongoUri }, async (t) =
 
   const { default: mongoose } = await import("mongoose");
   const { Link } = await import("../models/link.models.js");
+  // This disposable replica set runs without production TLS.
+  await mongoose.connect(mongoUri!);
   let shortcode: string | undefined;
 
   try {

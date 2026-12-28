@@ -76,3 +76,6 @@ export const deleteApiKey = (csrfToken, id) =>
     method: "DELETE",
     headers: { "X-CSRF-Token": csrfToken },
   });
+
+export const disableLink = (csrfToken, code) =>
+  adminPost("/links/disable", { code }, { "X-CSRF-Token": csrfToken });

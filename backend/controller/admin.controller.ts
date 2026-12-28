@@ -29,7 +29,12 @@ import { getMonthlyMetrics } from "../service/monthly-metrics.service.js";
 import { getProviderUsage } from "../service/provider-usage.service.js";
 import { runMetricsMaintenance } from "../service/metric-drain.service.js";
 import { checkRedisHeadroom, hasRedisHeadroom } from "../service/redis-quota.service.js";
-import { logError } from "../service/logger.js";
+import { logError, logInfo, logWarn } from "../service/logger.js";
+import { Link, linkCodeHashFilter } from "../models/link.models.js";
+import { hashCode } from "../service/code-hash.service.js";
+import { isValidCode } from "../service/shortcode-validator.service.js";
+import { invalidateLinkCache } from "../service/link-cache.service.js";
+import { invalidateRuntimeRedirectHash } from "../service/redirect-cache.service.js";
 
 const noStore = (res: Response): void => {
   res.setHeader("Cache-Control", "no-store");
@@ -571,5 +576,42 @@ export const adminDeleteApiKeyController = async (
     });
   } catch (error) {
     return handleAdminApiKeyError(res, error);
+  }
+};
+
+/** Permanently reserve both unique hashes, discarding destination and TTL data. */
+export const adminDisableLinkController = async (req: Request, res: Response) => {
+  noStore(res);
+  try {
+    await requireCsrfSession(req);
+    const code: unknown = req.body?.code;
+    if (typeof code !== "string" || !isValidCode(code)) {
+      return res.status(400).json({ success: false, message: "Enter a valid short code." });
+    }
+    const digest = hashCode(code);
+    const result = await withAdminMutation(req, (session) => Link.updateOne(
+      linkCodeHashFilter(digest),
+      {
+        $set: { disabledAt: new Date() },
+        $unset: { expiresAt: 1, originalUrl: 1, codeSalt: 1, code: 1 },
+      },
+      { session }
+    ).exec());
+    if (!result.matchedCount) {
+      return res.status(404).json({ success: false, message: "Short code not found." });
+    }
+    logInfo("admin_link_disabled", { codeHash: digest });
+    // Purge only after the transaction commits. A repeated request can retry a failed purge.
+    const results = await Promise.allSettled([
+      invalidateLinkCache(code, { throwOnError: true }),
+      invalidateRuntimeRedirectHash(digest, true),
+    ]);
+    const pending = results.some((item) => item.status === "rejected");
+    if (pending) logWarn("admin_link_purge_pending", { codeHash: digest });
+    return res.status(pending ? 202 : 200).json({ success: true, data: { pending } });
+  } catch (error) {
+    if (error instanceof AdminAuthError) return sendAuthError(res, error);
+    logError("admin_link_disable_failed", error);
+    return res.status(503).json({ success: false, message: "Unable to disable the link." });
   }
 };

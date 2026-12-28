@@ -19,7 +19,7 @@ const CONNECTION_OPTIONS = {
   // Keep the pool small for serverless runtimes.
   maxPoolSize: 10,
   connectTimeoutMS: 10000,
-  ...(env.isProduction && env.SYSADMIN_RECOVERY_PEPPER ? {
+  ...(env.isProduction ? {
     tls: true,
     tlsAllowInvalidCertificates: false,
     tlsAllowInvalidHostnames: false,

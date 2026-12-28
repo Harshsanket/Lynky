@@ -5,18 +5,20 @@ export async function proxyRequest(request, targetUrl, {
   proxySecret = "", trustVercelIp = false, development = false,
 } = {}) {
   const visitCode = readResolverCode(targetUrl.pathname);
-  // Redirects require neither session cookies nor authorization. Forward only
-  // request metadata used by the resolver and its body parser.
-  const headers = visitCode ? new Headers() : new Headers(request.headers);
-  if (visitCode) {
-    for (const key of ["content-type", "content-encoding", "origin", "x-request-id"]) {
-      const value = request.headers.get(key);
-      if (value !== null) headers.set(key, value);
-    }
-  } else {
-    for (const key of ["host", "connection", "content-length", "x-lynky-proxy", "x-lynky-client-ip"]) {
-      headers.delete(key);
-    }
+  const headers = new Headers();
+  const allowed = ["content-type", "content-encoding", "origin", "x-request-id", "accept",
+    "access-control-request-method", "access-control-request-headers"];
+  if (targetUrl.pathname.startsWith("/sysadmin/api/")) {
+    allowed.push("cookie", "x-csrf-token");
+  } else if (/^\/api\/v1\/(?:api|mcp)(?:\/|$)/i.test(targetUrl.pathname)) {
+    allowed.push("authorization", "mcp-protocol-version", "mcp-session-id");
+  } else if (/^\/api\/v1\/urls\/?$/i.test(targetUrl.pathname) && request.headers.has("authorization")) {
+    // Reject misplaced API credentials without forwarding them to public handlers.
+    return Response.json({ success: false, message: "Use the authenticated API for API keys." }, { status: 400 });
+  }
+  for (const name of allowed) {
+    const value = request.headers.get(name);
+    if (value !== null) headers.set(name, value);
   }
 
   if (proxySecret) {

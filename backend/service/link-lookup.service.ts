@@ -21,6 +21,7 @@ export const findLinkForRedirect = async (
 
   const current = await Link.findOne({
     ...linkCodeHashFilter(hashCode(code)),
+    disabledAt: { $exists: false },
     expiresAt: { $gt: new Date() },
   }).setOptions({ timeoutMS: 1500 }).lean();
 

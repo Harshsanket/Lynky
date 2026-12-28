@@ -17,6 +17,11 @@ const runtime = {
     manifest: {
       artifactVersion: "test-config",
       validatorVersion: "1",
+      sources: [
+        { file: "blocklists/threats.txt", fetchedAt: "2025-12-05T00:00:00.000Z" },
+        { file: "blocklists/light.txt", fetchedAt: "2025-12-04T00:00:00.000Z" },
+        { file: "trackers/list.txt", fetchedAt: "2020-01-01T00:00:00.000Z" },
+      ],
     },
   },
   blocklist: {
@@ -109,6 +114,8 @@ test("response shape matches the existing readiness contract", async () => {
     validatorVersion: "1",
   });
   assert.deepEqual(res.body.blocklist, {
+    oldestFeedAt: "2025-12-04T00:00:00.000Z",
+    stale: true,
     status: "ok",
     decision: "allow",
   });

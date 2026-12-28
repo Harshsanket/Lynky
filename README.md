@@ -14,7 +14,7 @@ Lynky cleans known tracking parameters from a URL before it is shared, shortens 
 
 ## Requirements
 
-- Node.js 24+
+- Node.js 24.x with current security patches (CI uses 24.24.0)
 - npm 10+
 - MongoDB 7+
 - Upstash Redis credentials for production (development uses the in-memory cache)
@@ -71,7 +71,9 @@ Backend values mirror `backend/.env.example`; frontend values mirror `frontend/.
 | `MAX_CODE_ATTEMPTS` | `10` | Short-code retry limit after collisions |
 | `MAX_URL_LENGTH` | `640` | Maximum accepted input URL length |
 | `ALLOW_PRIVATE_SUFFIXES` | `false` | Allow hosts on private public-suffix entries such as `*.eu.org` |
-| `BLOCKLIST_FAILURE_MODE` | `open` | `open` continues creates with degraded readiness; `closed` rejects them |
+| `BLOCKLIST_FAILURE_MODE` | `closed` | Reject new links when screening is unavailable. Only development and test accept `open`. |
+| `WEB_CREATE_PER_IP` | `30` | Web creation attempts per client IP group per minute |
+| `WEB_CREATE_PER_MINUTE` | `300` | Web creation attempts per minute across all instances |
 | `CONFIG_FULL_RUNTIME_VALIDATION` | `false` | Development-only full artifact validation; ignored in production |
 | `UPSTASH_REDIS_REST_URL` | `https://your-database.upstash.io` | Upstash REST URL; required in production, unused in development |
 | `UPSTASH_REDIS_REST_TOKEN` | `your-token-here` | Upstash REST token; required in production, unused in development |
@@ -91,7 +93,7 @@ Backend values mirror `backend/.env.example`; frontend values mirror `frontend/.
 | `SERVER_STAGE_TIMINGS` | `false` | Dev-only per-stage create timing headers; production rejects `true` |
 | `HOT_VISIT_THRESHOLD` | `4` | Visits before a link is marked hot |
 | `HOT_WINDOW_SECONDS` | `300` | Sliding hot-link window |
-| `HOT_CACHE_TTL_SECONDS` | `900` | Maximum hot-link cache lifetime |
+| `HOT_CACHE_TTL_SECONDS` | `900` | Hot-link cache setting, capped at 60 seconds for new entries |
 | `CLICK_STORAGE_MODE` | `hybrid` | `hybrid`, `exact`, or `dynamic` click accounting |
 | `CLICK_EXACT_BELOW_PER_HOUR` | `2000` | Dynamic-mode threshold for write-through clicks |
 | `CLICK_FLUSH_EVERY_N` | `10` | Pending click flush threshold |
@@ -108,8 +110,8 @@ Sysadmin dashboard.
 API keys are managed from the dashboard:
 
 - Create a key with a required name; the secret is shown once.
-- Copy it, or send it by email with the API base, usage endpoint, monthly
-  limit, and a link to the `/api` guide.
+- Copy the key into an approved secret manager. The email action shares setup
+  instructions only. Rotate any key previously sent through email.
 - Only the SHA-256 hash is stored.
 - Reset current-month usage, disable, re-enable, or permanently delete a key.
 - Keys created before names were required render as `Legacy key`.
@@ -162,7 +164,11 @@ Provider rules compile into exact `Set`, prefix-array, regex-array, and value-co
 
 ### Blocklists
 
-Create-time screening uses HaGeZi wildcard lists (light, NSFW, gambling, URL-shortener), Phishing Army extended, and the URLhaus host file. Lists are compiled into artifacts during `blocklists:fetch` and `config:compile`. Screening checks blocked host suffixes and exact URL keys; own-link detection blocks Lynky's own origins. Redirects never re-run blocklist screening, so a list update cannot break an existing short link.
+New links are checked against HaGeZi Light, NSFW, gambling, URL shortener and Threat Intelligence Feeds Mini, plus Phishing Army Extended. `npm run blocklists:fetch` stages a complete snapshot, records SHA-256 hashes and fetch times, and validates the files before replacing the previous set. `npm run config:compile` builds the runtime artifacts.
+
+Daily CI prepares `automation/feeds` for review. Check the changes and rejected records, then merge and deploy. `/ready` reports `blocklist.oldestFeedAt` and flags `blocklist.stale` after 72 hours or when the timestamp is unknown. Age is a warning. If screening fails in production, creation stops while existing redirects can continue.
+
+To take down a confirmed abusive link, use **Disable a link** in Sysadmin. Check the code before confirming. This permanently erases the destination from the live record and reserves the code and exact cleaned destination hashes. The operation records the code hash and requests cache invalidation. If it returns HTTP 202, retry the same code and verify removal. For urgent cases, block the path at the edge until caches expire.
 
 ### Shortening, redirects, and limits
 
@@ -180,13 +186,13 @@ Only public HTTP(S) destinations are accepted. Credentials, localhost/private/sp
 
 ### Config engine
 
-Human-editable rules and blocklists live under `backend/config/`. `npm run config:validate` checks structure, semantics, cross-file references, and blocklist counts. `npm run config:compile` writes deterministic artifacts under `dist/config/compiled/` with source hashes and a manifest. Production loads only compiled artifacts and refuses to start when they are missing or invalid. Trackers, providers, allowlist, and policy fail closed; blocklist availability follows `BLOCKLIST_FAILURE_MODE`. `/ready` reports config, blocklist, database, and cache state. Each instance shares one in-flight MongoDB write to a single document in the `readiness` collection across concurrent polls and reuses the result for one second. A failed database probe or a three-second timeout returns HTTP 503 with `db.status: "unavailable"`. During a Redis-only outage it returns HTTP 200 with `status: "degraded"` and `cache.available: false` so fallback traffic can still reach the instance. Logs are structured JSON with request IDs and redacted context; raw URLs, queries, headers, API keys, ciphertext, and secrets are never logged.
+Human-editable rules and blocklists live under `backend/config/`. `npm run config:validate` checks structure, semantics, cross-file references, and blocklist counts. `npm run config:compile` writes deterministic artifacts under `dist/config/compiled/` with source hashes and a manifest. Production loads only compiled artifacts and refuses to start when they are missing or invalid. Production requires functioning screening for new links. `/ready` reports config, blocklist, database, and cache state. Each instance shares one in-flight MongoDB write to a single document in the `readiness` collection across concurrent polls and reuses the result for one second. A failed database probe or a three-second timeout returns HTTP 503 with `db.status: "unavailable"`. During a Redis-only outage it returns HTTP 200 with `status: "degraded"` and `cache.available: false` so fallback traffic can still reach the instance. Logs are structured JSON with request IDs and redacted context; raw URLs, queries, headers, API keys, ciphertext, and secrets are never logged.
 
 Dataset families are standardized under `backend/config/trackers/`, `backend/config/policies/`, and `backend/config/blocklists/`, each with its own `sources.json` manifest. `npm run trackers:fetch` refreshes the AdGuard TrackParamFilter and Actually Legitimate URL Shortener text sources; `npm run config:compile` parses and normalizes them at build time. No runtime fetch or second cleaning engine is involved. Precedence is deterministic: Lynky policy allowlist, upstream exceptions, host-scoped provider rules, generic tracker groups, then value-conditioned pair rules. Duplicate exact and prefix rules are collapsed; removal/exception conflicts are reported as preserve. The build writes `dist/config/compiled/report.json` with raw/unique counts, per-source rejections, conflicts, and provenance, while runtime artifacts stay provenance-free. Machine artifacts are minified, provider runtime objects are built lazily on first candidate access, and the compiled artifact hash is still verified at boot.
 
 ## Deployment
 
-The frontend routes `/api/v1/:path*` and `/sysadmin/api/:path*` to `BACKEND_ORIGIN` through `frontend/middleware.js`. Set `VITE_API_URL=/api/v1` and the same `INTERNAL_PROXY_SECRET` on both projects. Browser, iPhone Shortcut, and MCP client calls use the frontend hostname. Direct backend calls return `403` except for `/health` and `/ready`, which are available to operational probes. The backend returns `503` for application requests when the production proxy secret is missing. Set `VITE_SITE_URL` to the public site origin and `VITE_SHORT_URL` to the public short-link origin before building.
+The frontend routes `/api/v1/:path*` and `/sysadmin/api/:path*` to `BACKEND_ORIGIN` through `frontend/middleware.js`. Set `VITE_API_URL=/api/v1` and the same `INTERNAL_PROXY_SECRET` on both projects. Browser, iPhone Shortcut, and MCP client calls use the frontend hostname. Direct backend calls return `403` except for `/health` and `/ready`, which are available to operational probes. Production startup requires `INTERNAL_PROXY_SECRET`, verified MongoDB TLS, HTTPS origins and secrets for enabled verification flows. Set `NODE_ENV=production` on production deployments. Set `BACKEND_ORIGIN` to an HTTPS origin. Only local development accepts HTTP loopback. The proxy sends cookies only to Sysadmin and authorization only to REST and MCP. Set `VITE_SITE_URL` to the public site origin and `VITE_SHORT_URL` to the public short-link origin before building.
 
 The frontend build gives `/`, `/about`, `/blog`, `/api`, `/mcp` and `/iphone-shortcut` separate HTML metadata and includes these URLs in `sitemap.xml`. The generated `robots.txt` points to that sitemap. Vercel serves each page’s title, description, canonical URL, social previews and structured data on the first request. React updates the same tags during navigation. Sysadmin, API usage, redirects and unknown pages use `noindex` HTML. Keep `PUBLIC_URL`, `VITE_SITE_URL` and `VITE_SHORT_URL` at the origin root.
 
@@ -349,7 +355,7 @@ header. Public traffic and the scheduled worker share the provider allowance,
 so total account spend still depends on how much traffic they receive.
 
 Verified Runtime Cache hits can resolve while the Redis circuit is open.
-Public traffic increments run in the background and can batch concurrent requests.
+Anonymous creation checks shared IP and global counters before verification. It returns `429` on exhaustion or `503` if production Redis cannot enforce the counters. This check does not apply to redirects. Public traffic metrics can batch in the background.
 Counter failures are logged and do not open the shared circuit. REST, MCP and
 Sysadmin still enforce their scoped quotas.
 
@@ -434,7 +440,13 @@ npm run build
 npm start
 ```
 
-`npm run build` typechecks, copies `config/` into `dist/`, and compiles the deterministic artifacts. `npm start` runs `node dist/src/server.js`. MongoDB is required. Upstash Redis is required in production for cache, rate limits, click buffering, and admin lockouts; development uses the in-memory store. Set `NODE_ENV=production`, `MONGODB_URI`, `PUBLIC_URL`, `FRONTEND_URL`, `ENCRYPTION_KEY`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, and any `SYSADMIN_*` values. Do not set `SERVER_STAGE_TIMINGS` or other benchmark overrides in production. The benchmark report endpoint is dev-only; the sysadmin dashboard is available whenever its credentials are configured. The production Upstash REST URL must use `https://`; startup refuses `http://`.
+`npm run build` typechecks, copies `config/` into `dist/`, and compiles the deterministic artifacts. `npm start` runs `node dist/src/server.js`. MongoDB is required. Upstash Redis is required in production for cache, rate limits, click buffering, and admin lockouts; development uses the in-memory store. Set `NODE_ENV=production`, `INTERNAL_PROXY_SECRET`, `MONGODB_URI`, `PUBLIC_URL`, `FRONTEND_URL`, `ENCRYPTION_KEY`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, and any `SYSADMIN_*` values. Do not set `SERVER_STAGE_TIMINGS` or other benchmark overrides in production. The benchmark report endpoint is dev-only; the sysadmin dashboard is available whenever its credentials are configured. The production Upstash REST URL must use `https://`; startup refuses `http://`.
+
+### Recovery and updates
+
+Use tested database-provider snapshots or a dedicated private backup job with read-only database access, encryption before upload and limited retention. Keep recovery keys separately, including the application encryption key required to read stored destinations. Test restores on an isolated instance. Never attach database dumps to public CI runs.
+
+CI audits both npm lockfiles including development dependencies and scans the disposable Linux test images with Grype. High and critical image matches fail the check. Review dependency updates and pinned tools regularly.
 
 ## Sysadmin setup
 
@@ -479,9 +491,9 @@ Dependabot checks both npm projects and GitHub Actions weekly. Minor and patch n
 The frontend API client applies its timeout through the response body read. A stalled body raises a timeout even if the server already sent success headers.
 
 - **413 `Link too large`**: the JSON body exceeded the limit derived from `MAX_URL_LENGTH`; shorten the URL or raise the limit.
-- **429 responses** indicate a scoped API or Sysadmin limit or an authentication throttle. The `Retry-After` header gives the wait time.
+- **429 responses** indicate a web creation, API, Sysadmin or authentication limit. The `Retry-After` header gives the wait time.
 - **Database is unavailable / 503**: check `MONGODB_URI` and whether MongoDB is accepting connections.
-- **Blocklist degraded or closed**: check the files and hashes declared in `config/blocklists/sources.json`; `open` continues with degraded readiness, `closed` rejects creates.
+- **Blocklist degraded or closed**: check the files and hashes declared in `config/blocklists/sources.json`. Production rejects creates until screening recovers.
 - **Sysadmin cooldown**: passkey verification and recovery use separate MongoDB-backed windows. A `429` includes `Retry-After`.
 - **Upstash configuration missing in production**: startup fails by design; set both `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`.
 - **Stale compiled artifacts**: rerun `npm run blocklists:fetch` and `npm run config:compile`, or `npm run build`.
@@ -544,7 +556,6 @@ GPT 6.3 Astra by OpenAI and Gemini 4 Neon by Google were used during development
 - AdGuard TrackParamFilter — tracking-parameter rules (GPL-3.0)
 - DandelionSprout / Actually Legitimate URL Shortener — tracking-parameter rules
 - Phishing Army — phishing domain list
-- URLhaus — malicious URL hostfile
 - Vercel — frontend hosting and deployment
 - Upstash — Redis cache
 - MongoDB — primary database

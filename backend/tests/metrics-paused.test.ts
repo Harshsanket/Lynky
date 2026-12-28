@@ -110,6 +110,7 @@ test("recordRequestMetrics skips ErrorLog when MongoDB is not connected", async 
 });
 
 test("redirectToOriginalUrl counts exact-mode redirects in MongoDB even when metrics are paused", async (t) => {
+  withReadyState(t, 1);
   const prevMetrics = env.METRICS_MODE;
   const prevClick = env.CLICK_STORAGE_MODE;
   const prevCache = env.REDIRECT_CACHE_MODE;

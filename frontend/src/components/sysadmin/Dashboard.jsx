@@ -12,6 +12,7 @@ import BenchmarkTables from "../BenchmarkTables";
 import GuideLink from "../GuideLink";
 import SysadminPage from "../SysadminPage";
 import ProviderUsage from "../ProviderUsage";
+import DisableLink from "./DisableLink";
 import ApiKeys from "./ApiKeys";
 import RecentErrors from "./RecentErrors";
 import TrafficOverview from "./TrafficOverview";
@@ -137,6 +138,8 @@ export default function Dashboard({ session, onExpired, onLogout }) {
           </button>
         </div>
       ) : null}
+
+      <DisableLink csrfToken={csrfToken} onExpired={onExpired} />
 
       <ApiKeys
         apiKeys={apiKeys}

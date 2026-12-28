@@ -8,6 +8,7 @@ import { scopedTrafficEnv } from "./fixtures/traffic-limits.js";
 Object.assign(process.env, {
   ...scopedTrafficEnv,
   NODE_ENV: "production",
+    INTERNAL_PROXY_SECRET: "fixture-proxy-secret",
   MONGODB_URI: "mongodb://127.0.0.1:1/lynky-readiness-test",
   PUBLIC_URL: "https://lynky.example",
   FRONTEND_URL: "https://lynky.example",

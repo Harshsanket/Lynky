@@ -27,6 +27,7 @@ type ReadyRuntime = {
     manifest: {
       artifactVersion: string;
       validatorVersion: string;
+      sources?: { file: string; fetchedAt?: string | undefined }[];
     };
   };
   blocklist: {
@@ -119,7 +120,13 @@ export const createReadyController = (
       validatorVersion: runtime.artifacts.manifest.validatorVersion,
     };
 
+    const feedDates = runtime.artifacts.manifest.sources
+      ?.filter(source => source.file.startsWith("blocklists/") && source.file.endsWith(".txt"))
+      .map(source => Date.parse(source.fetchedAt ?? "")) ?? [];
+    const oldest = Math.min(...feedDates);
     const blocklist = {
+      oldestFeedAt: Number.isFinite(oldest) ? new Date(oldest).toISOString() : null,
+      stale: !Number.isFinite(oldest) || Date.now() - oldest > 72 * 60 * 60 * 1000,
       status: blocklistState.status,
       decision: blocklistState.decision,
       ...(blocklistState.reason

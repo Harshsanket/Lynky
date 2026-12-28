@@ -391,3 +391,38 @@ run("returns 404 for an unknown API key id", async () => {
   assert.equal(res.statusCode, 404);
   assert.equal(res.locals.errorCode, "admin_api_key_not_found");
 });
+
+run("permanent takedown requires CSRF, purges hot links and prevents re-creation", async () => {
+  const { adminDisableLinkController } = await import("../controller/admin.controller.js");
+  const { Link } = await import("../models/link.models.js");
+  const { prepareUrl, createShortUrlFromPrepared } = await import("../service/url.service.js");
+  const { getCachedLink, setCachedLink } = await import("../service/link-cache.service.js");
+  const { findLinkForRedirect } = await import("../service/link-lookup.service.js");
+  const prepared = prepareUrl("https://example.org/takedown-test");
+  await Link.deleteOne({ urlHash: prepared.urlHash });
+  try {
+    const { code } = await createShortUrlFromPrepared(prepared);
+    const active = await findLinkForRedirect(code);
+    assert.ok(active);
+    await setCachedLink(code, active);
+    assert.ok(await getCachedLink(code));
+    const submit = async (options: Parameters<typeof fakeRequest>[0]) => {
+      const response = fakeResponse();
+      await adminDisableLinkController(fakeRequest({ body: { code }, ...options }), response);
+      return response.statusCode;
+    };
+    assert.equal(await submit({}), 401);
+    assert.equal(await submit({ session }), 403);
+    assert.equal(await submit({ session, csrf: session.csrfToken, body: { code: {} } }), 400);
+    assert.ok([200, 202].includes(await submit({ session, csrf: session.csrfToken })));
+    assert.equal(await getCachedLink(code), null);
+    assert.equal(await findLinkForRedirect(code), null);
+    await assert.rejects(createShortUrlFromPrepared(prepared), /not allowed/);
+    const disabled = await Link.findOne({ urlHash: prepared.urlHash }).lean();
+    assert.ok(disabled?.disabledAt);
+    assert.equal(disabled.originalUrl, undefined);
+    assert.equal(disabled.expiresAt, undefined);
+  } finally {
+    await Link.deleteOne({ urlHash: prepared.urlHash });
+  }
+});

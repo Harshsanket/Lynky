@@ -24,8 +24,11 @@ export default async function middleware(request) {
   const proxySecret = process.env.INTERNAL_PROXY_SECRET?.trim() || "";
 
   const targetUrl = new URL(backendOrigin);
-  if (process.env.VERCEL === "1" && incomingUrl.pathname.startsWith("/sysadmin/api/") && targetUrl.protocol !== "https:") {
-    return Response.json({ success: false, message: "Sysadmin requires a secure backend connection." }, { status: 503 });
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(targetUrl.hostname);
+  if (targetUrl.username || targetUrl.password ||
+      (targetUrl.protocol !== "https:" &&
+        (process.env.VERCEL === "1" || process.env.VERCEL_ENV === "production" || !local || targetUrl.protocol !== "http:"))) {
+    return Response.json({ success: false, message: "A secure backend connection is required." }, { status: 503 });
   }
   targetUrl.pathname = target || incomingUrl.pathname;
   targetUrl.search = target ? "" : incomingUrl.search;

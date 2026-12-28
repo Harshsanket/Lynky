@@ -14,6 +14,8 @@ const baseEnv = {
 };
 
 const upstashEnv = {
+  INTERNAL_PROXY_SECRET: "fixture-proxy-secret",
+  PUBLIC_URL: "https://lynky.example",
   ...scopedTrafficEnv,
   UPSTASH_REDIS_REST_URL: "https://upstash.example",
   UPSTASH_REDIS_REST_TOKEN: "test-token",
@@ -329,4 +331,24 @@ test("requires an explicit Turnstile setting for every flow", () => {
   assert.equal(configured.TURNSTILE_HOME_ENABLED, false);
   assert.equal(configured.TURNSTILE_REDIRECT_ENABLED, false);
   assert.equal(configured.TURNSTILE_SYSADMIN_ENABLED, true);
+});
+
+test("production deployment cannot select development controls or insecure transport", () => {
+  const production = {
+    ...baseEnv, ...upstashEnv, NODE_ENV: "production", VERCEL_ENV: "production",
+    FRONTEND_URL: "https://lynky.example",
+  };
+  for (const NODE_ENV of ["test", "DEVELOPMENT", "", "unknown"]) {
+    assert.throws(() => loadEnv({ ...production, NODE_ENV }), /NODE_ENV must be set to production/);
+  }
+  for (const setting of ["FRONTEND_URL", "PUBLIC_URL"]) {
+    assert.throws(() => loadEnv({ ...production, [setting]: "http://lynky.example" }), /HTTPS/);
+  }
+  for (const option of ["TLS=false", "ssl=false", "tlsInsecure=true", "tlsAllowInvalidCertificates=true", "tlsAllowInvalidHostnames=true"]) {
+    assert.throws(() => loadEnv({ ...production, MONGODB_URI: baseEnv.MONGODB_URI + "?" + option }), /verified TLS/);
+  }
+  assert.throws(() => loadEnv({ ...production, INTERNAL_PROXY_SECRET: "" }), /INTERNAL_PROXY_SECRET/);
+  assert.throws(() => loadEnv({ ...production, TURNSTILE_HOME_ENABLED: "true" }), /TURNSTILE_SECRET_KEY/);
+  assert.throws(() => loadEnv({ ...production, TURNSTILE_REDIRECT_ENABLED: "true" }), /TURNSTILE_REDIRECT_SECRET_KEY/);
+  assert.equal(loadEnv({ ...production, BLOCKLIST_FAILURE_MODE: "open" }).BLOCKLIST_FAILURE_MODE, "closed");
 });

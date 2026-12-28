@@ -8,6 +8,8 @@ if ! docker image inspect "$runner_image" >/dev/null 2>&1; then
   docker build -f "$fixture_dir/Dockerfile" -t "$runner_image" "$repo"
 fi
 
+db_image=lynky-audit-mongo:local
+docker build -t "$db_image" - < "$fixture_dir/mongo.Dockerfile"
 name=lynky-lab-disk-$(date +%s)-$$
 holder="$name-volume-holder"
 cleanup() {
@@ -15,16 +17,16 @@ cleanup() {
   docker volume rm "$name" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
-docker volume create --driver local --opt type=tmpfs --opt device=tmpfs --opt o=size=384m "$name" >/dev/null
+docker volume create --driver local --opt type=tmpfs --opt device=tmpfs --opt o=size=384m,uid=1000,gid=1000 "$name" >/dev/null
 # Keep the bounded volume mounted so it survives a mongod restart within this run.
 docker run -d --name "$holder" --network none \
-  --mount "type=volume,source=$name,target=/bounded,volume-nocopy" --entrypoint sleep mongo:8.0 infinity >/dev/null
+  --mount "type=volume,source=$name,target=/bounded,volume-nocopy" --entrypoint sleep "$db_image" infinity >/dev/null
 docker run -d --name "$name" --network none \
   --mount "type=volume,source=$name,target=/data/db,volume-nocopy" --tmpfs /data/configdb:size=16m \
-  mongo:8.0 mongod --bind_ip 127.0.0.1 --setParameter diagnosticDataCollectionEnabled=false >/dev/null
+  "$db_image" mongod --bind_ip 127.0.0.1 --setParameter diagnosticDataCollectionEnabled=false >/dev/null
 wait_for_mongo() {
   for attempt in $(seq 1 30); do
-    if docker exec "$name" timeout 5s mongosh --quiet --eval 'db.adminCommand({ping:1}).ok' >/dev/null 2>&1; then return 0; fi
+    if docker run --rm --network "container:$name" --entrypoint node "$runner_image" -e 'const m = new (require("mongodb").MongoClient)("mongodb://127.0.0.1:27017",{serverSelectionTimeoutMS:2000}); m.db().command({ping:1}).finally(()=>m.close())' >/dev/null 2>&1; then return 0; fi
     sleep 1
   done
   echo "Timed out waiting for the disk fixture MongoDB" >&2

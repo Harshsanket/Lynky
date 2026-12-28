@@ -1,15 +1,7 @@
-/**
- * Build the one-time API-key sharing mail.
- *
- * The raw secret only exists in the create response, so the mail is composed
- * in the browser and handed to the user's mail client. No key material is
- * stored or sent anywhere by Lynky.
- */
-
-const SUBJECT = "Your Lynky API key";
+// Mail handlers may retain drafts. Only send public setup instructions.
+const SUBJECT = "Lynky API setup instructions";
 
 export const buildApiKeyMailto = ({
-  secret,
   apiBaseUrl,
   apiGuideUrl,
   monthlyLimit,
@@ -20,10 +12,7 @@ export const buildApiKeyMailto = ({
     ? limit.toLocaleString("en-US")
     : String(monthlyLimit ?? "");
 
-  const body = `Welcome to Lynky secret club
-
-Here is your Lynky API key — keep it safe; it
-is shown only once.
+  const body = `Get your API key separately through a secure channel. Keep it private.
 
 How to use it:
 1. Shorten a link: POST ${baseUrl}/api/v1/api/urls
@@ -33,12 +22,7 @@ How to use it:
 2. Check usage any time: GET ${baseUrl}/api/v1/api/stats/usage
    Monthly limit: ${limitLabel} links, resetting each month.
 
-Full API guide: ${apiGuideUrl}
-
-Your API key:
-${secret}
-
-a Harsh Sanket production`;
+Full API guide: ${apiGuideUrl}`;
 
   return {
     subject: SUBJECT,

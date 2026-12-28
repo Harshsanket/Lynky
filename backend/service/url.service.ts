@@ -1,5 +1,6 @@
 import type { Types } from "mongoose";
 import { env } from "../src/config/env.js";
+import { PublicError } from "./public-error.service.js";
 import { Link } from "../models/link.models.js";
 import {
   hashCode,
@@ -154,7 +155,7 @@ const adoptExistingLink = async (
       timings,
       "insertMs",
       () =>
-        Link.findByIdAndUpdate(existing._id, update, {
+        Link.findOneAndUpdate({ _id: existing._id, disabledAt: { $exists: false } }, update, {
           returnDocument: "after",
         }).lean()
     );
@@ -227,6 +228,7 @@ const adoptExistingLink = async (
         () =>
           Link.findOneAndUpdate({
             _id: existing._id,
+            disabledAt: { $exists: false },
             codeHash: existing.codeHash ?? { $exists: false },
             codeSalt: existing.codeSalt ?? null,
           }, update, { returnDocument: "after" }).lean()
@@ -292,6 +294,9 @@ const adoptByUrlHash = async (
     return { status: "missing" };
   }
 
+  // A takedown retains both unique hashes so neither code nor destination can be reissued.
+  if (winner.disabledAt) throw new PublicError("This URL is not allowed");
+
   if (new Date(winner.expiresAt).getTime() <= Date.now()) {
     await measureStage(
       timings,
@@ -299,6 +304,7 @@ const adoptByUrlHash = async (
       () =>
         Link.deleteOne({
           _id: (winner as any)._id,
+          disabledAt: { $exists: false },
           expiresAt: { $lte: new Date() },
         })
     );

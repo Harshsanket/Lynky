@@ -38,12 +38,12 @@ const row = {
 };
 
 const originalFindOne = Link.findOne;
-const originalFindByIdAndUpdate = Link.findByIdAndUpdate;
+const originalFindOneAndUpdate = Link.findOneAndUpdate;
 const originalCreate = Link.create;
 
 after(() => {
   Link.findOne = originalFindOne;
-  Link.findByIdAndUpdate = originalFindByIdAndUpdate;
+  Link.findOneAndUpdate = originalFindOneAndUpdate;
   Link.create = originalCreate;
 });
 
@@ -54,7 +54,7 @@ test("adopts a same-url winner when the duplicate index is unknown", async () =>
     lean: async () => ("expiresAt" in filter ? null : row),
   })) as any;
 
-  Link.findByIdAndUpdate = (() => ({
+  Link.findOneAndUpdate = (() => ({
     lean: async () => ({ ...row, expiresAt }),
   })) as any;
 

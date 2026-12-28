@@ -1201,8 +1201,8 @@ const Blog = () => {
             note="Create-time phishing domain screening."
           />
           <Field
-            label="abuse.ch URLhaus"
-            value="malicious URL hostfile"
+            label="HaGeZi Threat Intelligence"
+            value="malicious domain list"
             note="Create-time malicious URL and host screening."
           />
           <Field

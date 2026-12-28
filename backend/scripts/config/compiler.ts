@@ -372,7 +372,9 @@ const buildSourceManifest = (
       file: entry.file,
       sha256: sha256(content),
       bytes: content.byteLength,
-      fetchedAt: fs.statSync(filePath).mtime.toISOString(),
+      fetchedAt: config.blocklists.sources.find(source =>
+        entry.file === `blocklists/${source.config.file}`
+      )?.config.fetchedAt ?? fs.statSync(filePath).mtime.toISOString(),
       ...(entry.format ? { format: entry.format } : {}),
       ...(entry.entries !== undefined ? { entries: entry.entries } : {}),
       ...(entry.sourceUrl ? { sourceUrl: entry.sourceUrl } : {}),

@@ -174,3 +174,41 @@ test('static Vercel rules match the shared short-link router', async () => {
   assert.equal(shortLinkTarget('/Ab7', 'POST', false), null);
   assert.equal(shortLinkTarget('/Ab7', 'GET', true), '/redirect.html');
 });
+
+test('every deployed proxy route requires TLS and only admin receives cookies', async (t) => {
+  const old = { ...process.env };
+  t.after(() => { process.env = old; });
+  process.env.VERCEL = '1';
+  process.env.BACKEND_ORIGIN = 'http://backend.example';
+  const forwarded = [];
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    forwarded.push(init.headers);
+    return Response.json({});
+  });
+  const paths = ['/api/v1/api/urls', '/api/v1/mcp', '/api/v1/stats', '/sysadmin/api/session'];
+  const call = path => proxyRequest(new Request('https://front.example' + path, {
+    headers: { cookie: 'session=test', authorization: 'Bearer test', 'x-csrf-token': 'test', 'x-extra': 'untrusted' },
+  }));
+  for (const path of paths) assert.equal((await call(path)).status, 503);
+  delete process.env.VERCEL;
+  process.env.VERCEL_ENV = 'production';
+  process.env.BACKEND_ORIGIN = 'http://127.0.0.1';
+  for (const path of paths) assert.equal((await call(path)).status, 503);
+  assert.equal(forwarded.length, 0);
+  process.env.BACKEND_ORIGIN = 'https://backend.example';
+  for (const path of paths) await call(path);
+  for (const [i, headers] of forwarded.entries()) {
+    assert.equal(headers.has('x-extra'), false);
+    assert.equal(headers.has('authorization'), i < 2);
+    assert.equal(headers.has('cookie'), i === 3);
+    assert.equal(headers.has('x-csrf-token'), i === 3);
+  }
+});
+
+test('site headers protect all HTML documents and restrict scripts', () => {
+  const { headers } = JSON.parse(fs.readFileSync(path.join(projectDir, 'vercel.json')));
+  const csp = headers.find(h => h.source === '/(.*)').headers.find(h => h.key === 'Content-Security-Policy').value;
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.match(csp, /script-src-attr 'none'/);
+  assert.doesNotMatch(csp, /script-src[^;]*unsafe/);
+});
