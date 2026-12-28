@@ -25,7 +25,7 @@
     "@simplewebauthn/server": "14.1.0",
     "@upstash/qstash": "^2.13.0",
     "@upstash/redis": "^1.41.0",
-    "@vercel/functions": "^3.10.6",
+    "@vercel/functions": "^4.0.5",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
