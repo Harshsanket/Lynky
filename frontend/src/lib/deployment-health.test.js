@@ -15,6 +15,9 @@ function check(overrides = {}) {
   };
   return checkDeployment('https://front.example', 'https://back.example', async (url, options) => {
     assert.equal(options.redirect, 'manual');
+    if (url.host === 'back.example' && url.pathname === '/api/v1/status') {
+      return overrides.direct ?? new Response(null, { status: 403 });
+    }
     assert.equal(url.host, ['/health', '/ready'].includes(url.pathname) ? 'back.example' : 'front.example');
     const body = routes[url.pathname];
     return body instanceof Response ? body : Response.json(body);
@@ -23,6 +26,7 @@ function check(overrides = {}) {
 
 test('deployment checks require a working proxy, app shell and matching challenge flags', async () => {
   await check();
+  await assert.rejects(check({ direct: Response.json({ online: true }) }), /require the frontend proxy/);
   await assert.rejects(check({ '/api/v1/ready': new Response(null, { status: 403 }) }), /403/);
   await assert.rejects(check({ '/lynky-config.json': new Response('<html>') }), /Expected JSON/);
   await assert.rejects(check({ '/lynky-config.json': { home: false } }), /mismatch for home/);

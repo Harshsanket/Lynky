@@ -21,6 +21,8 @@ export const publicSummaryHandler = (view) => ({
 
     if (publicRead && response.ok && !response.headers.has("Set-Cookie") &&
       !request.headers.has("Authorization")) {
+      response.headers.set("Cache-Control", view === "stats"
+        ? "public, max-age=30" : "public, max-age=0, must-revalidate");
       response.headers.set("Vercel-CDN-Cache-Control", CACHE_POLICIES[view]);
       for (const header of ["X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"]) {
         response.headers.delete(header);

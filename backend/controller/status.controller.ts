@@ -3,19 +3,15 @@ import { getStatsSnapshot, getTotalLinksSnapshot } from "../service/stats.servic
 import { env } from "../src/config/env.js";
 import { logError } from "../service/logger.js";
 import { setMetricErrorCode } from "../service/metrics.service.js";
-import {
-  setStatsCacheHeaders,
-  setStatusCacheHeaders,
-} from "../src/utils/http-cache.js";
+import { setNoStoreHeaders } from "../src/utils/http-cache.js";
 
 export const statusController = async (
   _req: Request,
   res: Response
 ) => {
+  setNoStoreHeaders(res);
   try {
     const stats = await getTotalLinksSnapshot(res.locals.redisDegraded === true);
-
-    setStatusCacheHeaders(res);
 
     return res.status(200).json({
       online: true,
@@ -45,10 +41,9 @@ export const publicStatsController = async (
   _req: Request,
   res: Response
 ) => {
+  setNoStoreHeaders(res);
   try {
     const stats = await getStatsSnapshot({ cachedOnly: res.locals.redisDegraded === true });
-
-    setStatsCacheHeaders(res);
 
     return res.status(200).json({
       success: true,

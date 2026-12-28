@@ -95,10 +95,13 @@ test('only public summary reads receive CDN caching headers', async (t) => {
   const targets = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     targets.push([url.pathname, init.method]);
-    return Response.json({ public: true }, { headers: { 'x-ratelimit-remaining': '17' } });
+    return Response.json({ public: true }, { headers: {
+      'x-ratelimit-remaining': '17', 'cache-control': 'no-store', 'vercel-cdn-cache-control': 'no-store',
+    } });
   });
 
   const read = await status.fetch(new Request('https://front.example/api/v1/status?view=stats'));
+  assert.equal(read.headers.get('cache-control'), 'public, max-age=0, must-revalidate');
   assert.match(read.headers.get('vercel-cdn-cache-control'), /s-maxage=5\b/);
   assert.equal(read.headers.get('x-ratelimit-remaining'), null);
   const write = await status.fetch(new Request('https://front.example/api/v1/status', {
@@ -109,7 +112,11 @@ test('only public summary reads receive CDN caching headers', async (t) => {
     headers: { authorization: 'Bearer fixture' },
   }));
   assert.equal(credentialed.headers.get('vercel-cdn-cache-control'), 'no-store');
-  assert.deepEqual(targets, [['/api/v1/status', 'GET'], ['/api/v1/status', 'POST'], ['/api/v1/stats', 'GET']]);
+  const summary = await stats.fetch(new Request('https://front.example/api/v1/stats'));
+  assert.equal(summary.headers.get('cache-control'), 'public, max-age=30');
+  assert.match(summary.headers.get('vercel-cdn-cache-control'), /s-maxage=30\b/);
+  assert.deepEqual(targets, [['/api/v1/status', 'GET'], ['/api/v1/status', 'POST'],
+    ['/api/v1/stats', 'GET'], ['/api/v1/stats', 'GET']]);
 });
 
 test('short links preserve backend redirects without forwarding the query or following Location', async (t) => {

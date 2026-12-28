@@ -16,6 +16,11 @@ export async function checkDeployment(frontend, backend, request = fetch) {
   ]);
   assert.equal(health.status, 'ok');
   assert.equal(status.online, true, 'Public status is offline');
+  // Check the backend after the frontend has read the same summary.
+  const direct = await request(new URL('/api/v1/status', backend), {
+    redirect: 'manual', signal: AbortSignal.timeout(12000),
+  });
+  assert.equal(direct.status, 403, 'Backend status must require the frontend proxy');
   assert.match(page, /id="root"/, 'Sysadmin application shell missing');
   for (const result of [ready, proxy]) {
     for (const key of ['db', 'blocklist', 'config']) assert.equal(result[key]?.status, 'ok', key + ' unavailable');

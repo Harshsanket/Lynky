@@ -44,15 +44,15 @@ run("POST /api/v1/status returns the same body as GET", async () => {
       method: "POST",
     });
 
-    assert.equal(getResponse.status, 200);
-    assert.equal(postResponse.status, 200);
+    const statsResponse = await fetch(`${base}/api/v1/stats`);
+    for (const response of [getResponse, postResponse, statsResponse]) {
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.equal(response.headers.get("vercel-cdn-cache-control"), "no-store");
+    }
     const body = await getResponse.json();
     assert.equal(body.apiKeyLength, 43);
     assert.deepEqual(await postResponse.json(), body);
-    assert.equal(
-      postResponse.headers.get("cache-control"),
-      getResponse.headers.get("cache-control")
-    );
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => {
