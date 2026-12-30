@@ -22,7 +22,7 @@
     "sysadmin:setup": "tsx scripts/setup-sysadmin.ts"
   },
   "dependencies": {
-    "@simplewebauthn/server": "14.1.0",
+    "@simplewebauthn/server": "14.2.1",
     "@upstash/qstash": "^2.13.0",
     "@upstash/redis": "^1.41.0",
     "@vercel/functions": "^3.10.6",
