@@ -4,10 +4,10 @@
 # Issues: https://github.com/hagezi/dns-blocklists/issues
 # Disclaimer: https://github.com/hagezi/dns-blocklists/blob/main/README.md#disclaimer
 # Expires: 8 hours
-# Last modified: 28 Dec 2026 07:36 UTC
-# Version: 2026.1228.0736.11
+# Last modified: 02 Jan 2027 07:36 UTC
+# Version: 2027.0102.0736.37
 # Syntax: Domains (without subdomains)
-# Number of entries: 9362
+# Number of entries: 9351
 #
 a.189.cn
 t.2merkato.com
@@ -39,7 +39,6 @@ docs.airship.com
 link.alfamonkey.com
 s.alkapida.com
 go.altomarketing.com
-bio.altosky.com
 url-shorten-87081.s3.amazonaws.com
 url-shortenr-2d4.s3.amazonaws.com
 link.ameerusa.com
@@ -102,6 +101,7 @@ s.cdw.ro
 go.cemd.org
 kutt.cengo.dev
 c.centralretail.com
+link.chanrobotics.org
 kutt.chatforma.com
 s.chillstice.com
 go.library.cikeys.com
@@ -284,7 +284,6 @@ s.et4.de
 dwzz.eu.org
 lnk.fd-serv.com
 link.feeturre.com
-linkko.fikydex.com
 url.firstvds.ru
 hon.fiu.edu
 links.flowahq.com
@@ -828,7 +827,6 @@ curt.wiz.co
 s.wnmu.edu
 go.wootwp.com
 data.worldbank.org
-links.wpmhs.com
 on.wsj.com
 url.xcode.no
 2u.xf.cz
@@ -1092,7 +1090,6 @@ go.zordo.net
 4bio.cc
 4d2.link
 4e.fi
-4eq.ir
 4extra.info
 4fold.xyz
 4fun.tw
@@ -1107,7 +1104,6 @@ go.zordo.net
 4sharedlink.com
 4shorturl.app
 4sq.com
-4t.gg
 4ton.com
 4ty.me
 4uid.com
@@ -1147,7 +1143,6 @@ go.zordo.net
 6b.cz
 6bit.in
 6ct.org
-6du.in
 6g6.eu
 6mm.in
 6nmd.us
@@ -1184,6 +1179,7 @@ go.zordo.net
 8.ly
 8591.tw
 888df.com
+88win.link
 89bet69.cc
 89bet69.net
 89q.sk
@@ -1271,6 +1267,7 @@ acconpit.com
 accorcia.to
 accorcio.it
 accountingde.pt
+accountut.com
 accu.li
 accu.ps
 accutics.com
@@ -1334,7 +1331,6 @@ adr3.ir
 ads.so
 adshort.click
 adshort.co
-adslinks.site
 adsmoker.com
 adtival.network
 adtr.ee
@@ -1513,6 +1509,7 @@ anonymiz.com
 anp.su
 answ.xyz
 antiadblockcore.org
+antinawala.team
 anx.io
 any.gs
 anyimage.io
@@ -1530,6 +1527,7 @@ apbiosuccess.com
 apcargocourier.com
 apertibumn.org
 apexhost.gg
+apiguinee.org
 apkpurs.com
 apkurl.xyz
 apll.es
@@ -1550,7 +1548,6 @@ appp.fyi
 appscross.com
 appsfly.co
 appurl.io
-appwhats.in
 apsense.cc
 apticirl.com
 aptsbyusu.com
@@ -1581,6 +1578,7 @@ arrabet.link
 arsn.al
 arurl.us
 arus.cc
+arwf.org
 aryenmotors.com
 asap.to
 asc.cool
@@ -1757,7 +1755,6 @@ beelnk.com
 beepurl.com
 beeshort.de
 beeurls.com
-beingtek.com
 belink.me
 belinki.cloud
 belinksnip.com
@@ -1896,7 +1893,6 @@ bittylink.com
 bittyurl.co
 bittyvi.com
 biturl.in
-biturl.site
 biturl.top
 bitvn.co
 bitw.in
@@ -1984,6 +1980,7 @@ bonai.re
 bonap.it
 bonsaifreespins.com
 bonsaiyamasignup.com
+boob.city
 boofola.link
 bookdjprime.com
 booki.ng
@@ -2092,7 +2089,6 @@ buu.lat
 buufjf.com
 buybitcoinsworldwide.com
 bvczg.biz
-bvicq.com
 bw.care
 bwcnbd.com
 bwlf.us
@@ -2303,6 +2299,7 @@ cl03.ch
 cl1.nl
 clarobr.co
 clater.us
+clau.de
 clc.am
 clc.to
 clck.ru
@@ -2387,7 +2384,6 @@ cloudnairy.net
 cloudnary.net
 cloudnery.net
 cloudradar.net
-clourls.com
 clpr.tn
 clps.app
 clr.tax
@@ -2444,7 +2440,6 @@ contra.dance
 convertcase.org
 converterpanda.com
 convertloom.com
-conviva.live
 cookcenter.info
 coop.uk
 coopurl.com
@@ -2539,6 +2534,7 @@ curts.me
 curturl.net
 curty.in
 cus.bio
+customurlshortener.com
 cut.by
 cut.gl
 cut.live
@@ -2694,6 +2690,7 @@ delta.live
 demcon24.com
 demolink.net
 demoxpress.xyz
+demper.org
 dems.me
 depedzn.net
 deqdp.com
@@ -3128,7 +3125,6 @@ fansurl.com
 faras.link
 fastbio.app
 fasthouse.me
-fastjpeg.net
 fastserp.com
 fasttory.com
 fattoincasadabenedetta.link
@@ -3228,7 +3224,6 @@ flumin.pro
 fluub.de
 flx.to
 fly.yt
-fly4win.com
 flys.pw
 flyurls.com
 fmurl.cc
@@ -3384,6 +3379,7 @@ generatemyqr.com
 geni.us
 geniuslink.com
 geniusqr.io
+genlink.me
 genvalo.com
 genxlink.com
 genzurl.com
@@ -3444,6 +3440,7 @@ git.ad
 git.io
 git.new
 github.co
+giv.red
 givecharleston.org
 gizmo.do
 gj.al
@@ -3475,12 +3472,15 @@ gmqr.ch
 gmwd.us
 gmy.su
 gn.am
+gn8r.co
 gnam.me
 gnm.li
 gnosis.link
+go.amex
 go.aws
 go.ford
 go.ly
+go.sv
 go-link.ru
 go-to.us
 go1.day
@@ -3623,6 +3623,7 @@ gurl.to
 guvxh.com
 gw.ie
 gxvve.com
+gyg.me
 gym.sh
 gyntekbusiness.com
 h-ref.com
@@ -3757,6 +3758,7 @@ hostcafe.info
 hot.info
 hotlinkto.info
 hotm.art
+hotm.io
 hotsexymaids.com
 housevaluesplus.com
 housga.me
@@ -3770,7 +3772,6 @@ hplus-lighting.com
 hpvk.com
 hrbl.me
 hrbrg.co
-href.ar
 href.li
 href.pw
 hs-uk.co
@@ -3908,7 +3909,6 @@ imaxl.ink
 imdb.to
 imgo.cc
 imgus.cc
-imlcc.link
 imo.cx
 impl.us
 imrobpolit.pro
@@ -4742,7 +4742,6 @@ links2.me
 links4money.com
 linksa.me
 linksable.to
-linksc.click
 linkscop.me
 linksdr.com
 linksdude.com
@@ -5096,7 +5095,6 @@ mas.so
 masklink.org
 masl.to
 masterlink.dev
-masuk.cfd
 masuk-id.info
 masy.uk
 matei.org
@@ -5321,7 +5319,6 @@ moreluck.xyz
 morganchris.com
 morimo.info
 mork.ro
-morphurl.com
 motiatech.com
 mou.sr
 moveurls.com
@@ -5423,6 +5420,7 @@ myfonts.us
 myglamm.in
 myikoniq.info
 myip.kr
+mykiemtienutet.life
 mylinkbio.com
 mylinkbr.com
 mylinkd.in
@@ -5485,7 +5483,6 @@ mzd.tools
 mzl.la
 mzm1.de
 n.pr
-n-short.me
 n28.it
 n2l.me
 n66d.com
@@ -5626,10 +5623,7 @@ ns.hn
 nsfw.in
 nst.cx
 nswroads.work
-ntalij.com
 ntap.com
-ntbk.io
-ntbk.tr
 ntbx.ir
 ntck.co
 ntlink.co
@@ -6191,7 +6185,6 @@ pxlme.me
 pxs.cl
 pxu.co
 pxxbet.promo
-py.md
 pygy.co
 pym.se
 pymd.org
@@ -6443,6 +6436,7 @@ redirectly.app
 redirectly.link
 redirectools.com
 redirects.ca
+redirectthisclick.buzz
 redirigere.com
 redirme.com
 redly.vip
@@ -6451,6 +6445,7 @@ redsend.net
 redsto.ne
 redtolnk.com
 redu.it
+reduced.to
 reducelnk.com
 reel.io
 reelsdownload.net
@@ -6844,7 +6839,6 @@ shiny.link
 shkurt.al
 shlink.in
 shlink.io
-shln.io
 shln.me
 shlom.in
 shme.io
@@ -7346,7 +7340,6 @@ snappyshort.com
 snappyurl.com
 snapt.io
 snapurl.org
-snapurl.to
 snapybio.com
 snapylink.com
 snar.co
@@ -7551,7 +7544,6 @@ sub2unlock.me
 sub2unlock.net
 subxresults.com
 suge.blog
-sukatobrut.xyz
 sumal.ly
 suo.fyi
 suo.im
@@ -7735,7 +7727,6 @@ ter.li
 terabox.in
 terakki.link
 terashort.com
-teratai888.ink
 terbukti.info
 terijoss.com
 tetherlink.us
@@ -7908,20 +7899,20 @@ tinyurl.mobi
 tinyurl.ph
 tinyurl.rocks
 tinyurl.se
+tinyurl.win
 tinyurlforbusiness.com
-tinyurll.io
 tinyurls.io
 tinyurlwebsite.com
 tinyurlz.co
 tinyvid.io
 tinyvnn.com
+tinyy.me
 tinyy.xyz
 tipeos.com
 tiplink.ru
 tisfri.se
 titaniumlinks.com
 titleagentmarketing.com
-titly.pro
 tiy.be
 tj.wtf
 tj-bet88.store
@@ -7950,6 +7941,7 @@ tlsurl.com
 tlx.kr
 tlyurl.com
 tlz.li
+tm-link.it
 tmblr.co
 tmearn.net
 tmidao.com
@@ -8061,6 +8053,7 @@ travelmarketingandmedia.com
 travl.rs
 trbs.link
 trck.me
+treelinked.com
 tres.at
 trezurl.ir
 tri.ps
@@ -8108,6 +8101,7 @@ try4.me
 tryaiseo.com
 trybitly.com
 trydevi.to
+tryedesign.com
 trymongodb.com
 trynggi.com
 tryurl.io
@@ -8242,6 +8236,7 @@ ugp.io
 uh.ht
 uhishado.com
 ui.la
+ui.social
 ui-wp.dev
 ui8.ru
 uich.cc
@@ -8270,6 +8265,7 @@ unand.net
 unapologeticzionist.org
 unc.live
 unclic.info
+underswo.de
 undrarmr.co
 unesa.me
 unesa.xyz
@@ -8364,7 +8360,6 @@ url2go.pro
 url2s.com
 url302x.icu
 url302x.top
-url4.eu
 url4.uk
 url5.eu
 url5.org
@@ -8397,6 +8392,7 @@ urlcentre.com
 urlchecker.info
 urlco.co
 urlcort.com
+urlcover.com
 urlcrop.com
 urlcut.at
 urlcut.ch
@@ -8415,7 +8411,6 @@ urlfile.xyz
 urlflea.com
 urlforyou.com
 urlgeni.us
-urlgit.com
 urlgo.fr
 urlhub.ai
 urlhum.com
@@ -8480,7 +8475,6 @@ urlshort.ca
 urlshort.click
 urlshort.dev
 urlshort.rest
-urlshort.xyz
 urlshort4.com
 urlshorten.link
 urlshortener.at
@@ -8694,7 +8688,6 @@ viprupiah138.net
 vipshort.in
 vipslot4d.site
 viraatlabs.com
-viralblade.com
 viraln.co
 viralpep.com
 virl.com
@@ -8702,6 +8695,7 @@ virl.me
 visionia.site
 visit.my
 visit.st
+visitame.app
 visitmy.link
 visitmylinks.com
 visitsitenow.com
@@ -9000,7 +8994,6 @@ x-i.me
 x10.mx
 x11.pw
 x1a.eu
-x2c.eu
 x2l.ir
 x2t.com
 x2y.me
@@ -9086,7 +9079,6 @@ xth.me
 xtr.bz
 xtre.me
 xub.me
-xuc88.club
 xuo.us
 xurl.app
 xurl.at
@@ -9097,9 +9089,6 @@ xut.io
 xvirt.it
 xxlink.me
 xxs.pt
-xxxdwz.cc
-xxxdwz.co
-xxxdwz.com
 xxxl.ink
 xy.ar
 xzb.cc

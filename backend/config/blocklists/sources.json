@@ -8,8 +8,8 @@
       "minEntries": 10000,
       "sourceUrl": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light.txt",
       "license": "https://github.com/hagezi/dns-blocklists/blob/main/LICENSE",
-      "fetchedAt": "2026-12-28T14:07:22.158Z",
-      "sha256": "36172eaeab86e674adf6574a33995ec234f6aee97940e1cdf5ce0d39708942eb"
+      "fetchedAt": "2027-01-02T11:38:49.207Z",
+      "sha256": "ca37aa9aac38165452a23bf1cc22c006fd899cf4bced4a5846f2b80b50f79008"
     },
     {
       "file": "nsfw-onlydomains.txt",
@@ -18,8 +18,8 @@
       "minEntries": 10000,
       "sourceUrl": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/nsfw-onlydomains.txt",
       "license": "https://github.com/hagezi/dns-blocklists/blob/main/LICENSE",
-      "fetchedAt": "2026-12-28T14:07:22.295Z",
-      "sha256": "8ce6cd2425b8762fea1092587e639ae56b808417e48833e039636fef263ecad5"
+      "fetchedAt": "2027-01-02T11:38:49.593Z",
+      "sha256": "a3ec2d15852ebd4533b5bcf703183cc16322b2ff2be60edce1410b938dd15257"
     },
     {
       "file": "gambling-onlydomains.txt",
@@ -28,8 +28,8 @@
       "minEntries": 10000,
       "sourceUrl": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/gambling-onlydomains.txt",
       "license": "https://github.com/hagezi/dns-blocklists/blob/main/LICENSE",
-      "fetchedAt": "2026-12-28T14:07:22.578Z",
-      "sha256": "6d440717742fad0aeed390ad0c458ce9a1e90aa359c3142e587cfbb9cc68af5d"
+      "fetchedAt": "2027-01-02T11:38:49.756Z",
+      "sha256": "b3a538b62d4782fb9e7664f298bdc61a9dd380902b216301292c9b5f768c676f"
     },
     {
       "file": "urlshortener-onlydomains.txt",
@@ -38,8 +38,8 @@
       "minEntries": 1000,
       "sourceUrl": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/urlshortener-onlydomains.txt",
       "license": "https://github.com/hagezi/dns-blocklists/blob/main/LICENSE",
-      "fetchedAt": "2026-12-28T14:07:22.609Z",
-      "sha256": "f59b13dcbe11985a2dc781d4860274d549f002599b50aafbcf4abcb47b9c87a1"
+      "fetchedAt": "2027-01-02T11:38:49.879Z",
+      "sha256": "ae43ca1d65f2497649c73ac2dac6f9fbd75b69a6ebbb734d1653b14a2cc747b2"
     },
     {
       "file": "phishing-domains.txt",
@@ -48,8 +48,8 @@
       "minEntries": 10000,
       "sourceUrl": "https://phishing.army/download/phishing_army_blocklist_extended.txt",
       "license": "https://phishing.army/",
-      "fetchedAt": "2026-12-28T14:07:24.191Z",
-      "sha256": "de4e02226129f0a091eb89d2f3c7951f5241e2a44c9f4a42a5f61f183ec32646"
+      "fetchedAt": "2027-01-02T11:38:50.341Z",
+      "sha256": "fc4b5783651552336f4f8e6d18b7dba12ea44767c9a052e940bd83d87f80e219"
     },
     {
       "file": "threats.txt",
@@ -58,8 +58,8 @@
       "minEntries": 10000,
       "sourceUrl": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.mini-onlydomains.txt",
       "license": "https://github.com/hagezi/dns-blocklists/blob/main/LICENSE",
-      "fetchedAt": "2026-12-28T14:07:24.518Z",
-      "sha256": "6472b2ea67376083a51f2d09eef314acdfb25d72382a6bb995434fecc79d75a1"
+      "fetchedAt": "2027-01-02T11:38:50.377Z",
+      "sha256": "1026e9d72c6518ebbf9f135a3f97299c9c4b9f44d21e427bf484e0b85ede3cfa"
     }
   ]
 }
